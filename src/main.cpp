@@ -118,6 +118,13 @@ struct TaskResultInfo {
     int vramErrors;
 };
 
+struct FrameCB {
+    float time;
+    float iterations;
+    float resX;
+    float resY;
+};
+
 static HINSTANCE g_inst = nullptr;
 static HWND g_main = nullptr;
 static HWND g_render = nullptr;

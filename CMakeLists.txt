@@ -16,4 +16,4 @@ if(MSVC)
     target_link_options(A825GpuSelfTest PRIVATE /SUBSYSTEM:WINDOWS)
 endif()
 
-target_link_libraries(A825GpuSelfTest PRIVATE d3d11 dxgi user32 gdi32 shell32)
+target_link_libraries(A825GpuSelfTest PRIVATE d3d11 dxgi user32 gdi32 gdiplus shell32)

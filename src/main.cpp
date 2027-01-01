@@ -3339,10 +3339,10 @@ static void paintFpsChart(HDC dc, const StatsGeom& sg) {
     Gdiplus::LinearGradientBrush area(Gdiplus::PointF(0, bottom), Gdiplus::PointF(0, top),
                                       Gdiplus::Color(6, 112, 199, 255), Gdiplus::Color(38, 112, 199, 255));
     g.FillPolygon(&area, poly, g_fpsHistCount + 2);
-    Gdiplus::Pen pen(Gdiplus::Color(255, 112, 199, 255), std::max(1.25f, S(1.5f)));
+    Gdiplus::Pen pen(Gdiplus::Color(255, 112, 199, 255), std::max(1.25f, g_scale * 1.5f));
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     g.DrawLines(&pen, pts, g_fpsHistCount);
-    float r = std::max(1.8f, S(2.6f) * 0.75f);
+    float r = std::max(1.8f, g_scale * 2.6f * 0.75f);
     Gdiplus::PointF last = pts[g_fpsHistCount - 1];
     Gdiplus::SolidBrush halo(Gdiplus::Color(48, 112, 199, 255));
     float hr = r * 2.2f;
@@ -3447,7 +3447,7 @@ static void drawStatValue(HDC dc, int idx, const wchar_t* text, const RECT& vr, 
     HFONT font = (idx == 0) ? g_fontStatValue : g_fontMetric;
     int unitX = vr.right - unitColW + S(6);
     int valueRight = vr.right - unitColW - S(4);
-    int availW = std::max(1, valueRight - vr.left);
+    int availW = std::max(1, (int)(valueRight - vr.left));
     int vw = measureTextW(dc, font, text);
     if (vw > availW) {
         HFONT alt = (idx == 0) ? g_fontMetric : g_fontMetricSmall;
@@ -4499,7 +4499,7 @@ static void layoutControls(int w, int h) {
     int stageHeadH = dense ? S(24) : S(30);
     int stageHeadGap = dense ? S(4) : S(6);
     int stageTop = g_stageCardRect.top + scPadTop + stageHeadH + stageHeadGap;
-    int stageBottom = std::max(stageTop + S(60), g_stageCardRect.bottom - scPadBot);
+    int stageBottom = std::max(stageTop + S(60), (int)(g_stageCardRect.bottom - scPadBot));
     g_stageFrameRect = {leftL + scPadX, stageTop, leftR - scPadX, stageBottom};
     int lw = std::max(1, S(1));
     g_renderRect = {g_stageFrameRect.left + lw, g_stageFrameRect.top + lw,

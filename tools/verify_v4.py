@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.14 (v4.14 per-second CPU usage telemetry layered on v4.13 borderless fullscreen + full-resolution fullscreen test render and v4.12 driver/KGSL diagnostic logging and v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.15 (v4.15 CPU+GPU joint stress toggle/threads layered on v4.14 per-second CPU usage telemetry, v4.13 borderless fullscreen + full-resolution fullscreen test render and v4.12 driver/KGSL diagnostic logging and v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.14" in main, "main.cpp missing v4.14 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.14)" in main, "main.cpp missing v4.14 start log")
+check("A825 GPU 渲染自测 v4.15" in main, "main.cpp missing v4.15 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.15)" in main, "main.cpp missing v4.15 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.14.0.0"' in rc and '"ProductVersion", "4.14.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.14.0.0")
-check("FILEVERSION 4,14,0,0" in rc and "PRODUCTVERSION 4,14,0,0" in rc, "app.rc fixed FILEVERSION is not 4,14,0,0")
+check('"FileVersion", "4.15.0.0"' in rc and '"ProductVersion", "4.15.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.15.0.0")
+check("FILEVERSION 4,15,0,0" in rc and "PRODUCTVERSION 4,15,0,0" in rc, "app.rc fixed FILEVERSION is not 4,15,0,0")
 
 # v4.12: driver constraint log + KGSL frequency sampling added to the self-test log.
 check("v4.12 诊断日志增强" in main, "v4.12 diagnostic logging log line missing")
@@ -78,6 +78,24 @@ check('logCpuUsage(L"测试中");' in main, "v4.14 per-second CPU log missing")
 check('logCpuUsage(L"测试结束");' in main, "v4.14 final CPU log missing")
 check("[cpu] %s: 进程CPU=" in main, "v4.14 [cpu] log format missing")
 check("v4.14 CPU 占用采样" in main, "v4.14 startup UI log line missing")
+
+# v4.15: optional CPU+GPU joint stress (toggle chip + below-normal CPU burner threads).
+check("v4.15: CPU+GPU 联合压力线程" in main, "v4.15 joint stress block missing")
+check("g_jointStress" in main and "g_cpuStressThreads" in main, "v4.15 joint stress state missing")
+check("static DWORD WINAPI cpuStressWorker(LPVOID param)" in main, "v4.15 cpuStressWorker missing")
+check("THREAD_PRIORITY_BELOW_NORMAL" in main, "v4.15 below-normal priority missing")
+check("static void startCpuStressWorkers()" in main, "v4.15 startCpuStressWorkers missing")
+check("static void stopCpuStressWorkers()" in main, "v4.15 stopCpuStressWorkers missing")
+check("static void toggleJointStress()" in main, "v4.15 toggleJointStress missing")
+check("startCpuStressWorkers();" in main, "v4.15 startCpuStressWorkers call missing")
+check("stopCpuStressWorkers();" in main, "v4.15 stopCpuStressWorkers call missing")
+check("g_taskJointToggleRect" in main, "v4.15 toggle rect missing")
+check("联合压力 开" in main and "联合压力 关" in main, "v4.15 toggle labels missing")
+check("[joint] CPU+GPU 联合压力已启动" in main, "v4.15 joint start log missing")
+check("联合压力=%s" in main, "v4.15 [config] joint token missing")
+check("if (vk == 'J')" in main, "v4.15 J shortcut missing")
+check("PtInRect(&g_taskJointToggleRect, pt)" in main, "v4.15 toggle click hit test missing")
+check("v4.15 CPU+GPU 联合压力" in main, "v4.15 startup UI log line missing")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -566,4 +584,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.14 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.15 source checks passed")

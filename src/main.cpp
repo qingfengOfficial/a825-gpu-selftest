@@ -238,6 +238,7 @@ static RECT g_renderRect = {};
 static RECT g_stageFrameRect = {};   // 1px inset frame around the D3D child viewport
 static RECT g_railRect = {};         // v4.11 rounded right telemetry rail card
 static RECT g_taskStripRect = {};
+static RECT g_taskJointToggleRect = {};  // v4.15: CPU+GPU 联合压力开关（任务序列卡标题右侧）
 static RECT g_statsCard = {};
 static RECT g_rectStart = {};
 static RECT g_rectStop = {};
@@ -604,6 +605,10 @@ struct CpuSample {
 static CpuSample g_cpuPrev = {};
 static unsigned g_cpuCores = 1;
 static bool g_cpuReady = false;
+static bool g_jointStress = false;       // v4.15: CPU+GPU 联合压力（默认关，空闲时可切换）
+static bool g_hotJoint = false;
+static HANDLE g_cpuStressStop = nullptr;
+static std::vector<HANDLE> g_cpuStressThreads;
 
 static ULONGLONG ftToU64(const FILETIME& ft) {
     return ((ULONGLONG)ft.dwHighDateTime << 32) | (ULONGLONG)ft.dwLowDateTime;
@@ -688,6 +693,94 @@ static void logCpuUsage(const wchar_t* tag) {
          fmtInt(threadMsPerSec).c_str(), fmtInt(threadPct).c_str(), fmtInt(sysPct).c_str(),
          g_cpuCores, dt);
     g_cpuPrev = cur;
+}
+
+
+// ---------------- v4.15: CPU+GPU 联合压力线程 ----------------
+// 每个 CPU 压力线程跑整数哈希 + 浮点乘加，等待停止事件时每次只阻塞 0ms 检查；
+// 设为低于正常优先级，让渲染线程/系统合成线程优先拿到 CPU，同时尽量吃满空闲核心。
+static DWORD WINAPI cpuStressWorker(LPVOID param) {
+    uintptr_t id = (uintptr_t)param;
+    volatile uint64_t x = (uint64_t)id * 0x9E3779B97F4A7C15ULL + 0x123456789ULL;
+    volatile float f = 1.0001f + (float)(id & 7u) * 0.0007f;
+    while (g_cpuStressStop && WaitForSingleObject(g_cpuStressStop, 0) == WAIT_TIMEOUT) {
+        for (int i = 0; i < 4096; ++i) {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            x += 0x9E3779B97F4A7C15ULL;
+            f = f * 1.0000005f + 0.0000003f;
+            if (f > 1.5f) f = 1.0001f;
+        }
+    }
+    return 0;
+}
+
+static void stopCpuStressWorkers() {
+    if (!g_cpuStressThreads.empty()) {
+        if (g_cpuStressStop) SetEvent(g_cpuStressStop);
+        DWORD wr = WaitForMultipleObjects((DWORD)g_cpuStressThreads.size(), g_cpuStressThreads.data(), TRUE, 1500);
+        bool timedOut = (wr == WAIT_TIMEOUT);
+        for (HANDLE h : g_cpuStressThreads) {
+            if (h) {
+                if (timedOut) TerminateThread(h, 0);
+                CloseHandle(h);
+            }
+        }
+        g_cpuStressThreads.clear();
+        if (timedOut) logLine(L"[joint] CPU 压力线程未在 1.5s 内退出，已强制终止");
+        else logLine(L"[joint] CPU 压力线程已全部停止");
+    }
+    if (g_cpuStressStop) {
+        CloseHandle(g_cpuStressStop);
+        g_cpuStressStop = nullptr;
+    }
+}
+
+static void startCpuStressWorkers() {
+    stopCpuStressWorkers();
+    if (!g_jointStress) {
+        logLine(L"[joint] CPU+GPU 联合压力=关（纯 GPU 测试）");
+        return;
+    }
+    unsigned cores = g_cpuCores;
+    if (cores < 1) {
+        SYSTEM_INFO si = {};
+        GetSystemInfo(&si);
+        cores = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    }
+    unsigned want = cores > 1 ? cores - 1 : 1;  // 留 1 个核心给渲染/系统
+    if (want > 32) want = 32;
+    g_cpuStressStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_cpuStressStop) {
+        logLine(L"[joint] 创建 CPU 压力停止事件失败");
+        return;
+    }
+    for (unsigned i = 0; i < want; ++i) {
+        DWORD tid = 0;
+        HANDLE h = CreateThread(nullptr, 0, cpuStressWorker, (LPVOID)(uintptr_t)(i + 1), 0, &tid);
+        if (!h) {
+            logf(L"[joint] CPU 压力线程 %u 创建失败: %lu", i + 1, (unsigned long)GetLastError());
+            break;
+        }
+        SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL);
+        g_cpuStressThreads.push_back(h);
+    }
+    if (g_cpuStressThreads.empty()) {
+        CloseHandle(g_cpuStressStop);
+        g_cpuStressStop = nullptr;
+        logLine(L"[joint] CPU 压力线程全部创建失败");
+        return;
+    }
+    logf(L"[joint] CPU+GPU 联合压力已启动: CPU 压力线程=%zu (逻辑核心=%u, 优先级=低于正常), 与 GPU 渲染并行运行",
+         g_cpuStressThreads.size(), cores);
+}
+
+static void toggleJointStress() {
+    if (g_running) return;
+    g_jointStress = !g_jointStress;
+    logf(L"[joint] CPU+GPU 联合压力开关=%s（%s；按 J 或点击任务序列标题右侧开关切换）",
+         g_jointStress ? L"开" : L"关",
+         g_jointStress ? L"开始测试时启动 CPU 压力线程与 GPU 并行" : L"仅运行纯 GPU 负载");
+    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 // ---------------- v4.12: 驱动约束日志 + KGSL 频率采样 ----------------
@@ -2148,13 +2241,14 @@ static void startTest() {
     settleUiAnimationsForRun();
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     enterFullscreenTestMode();
+    startCpuStressWorkers();
     resetCpuSampler();
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.14) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.15) ===");
     logLine(L"[ui] 测试期全屏渲染：挂起主窗口整窗重绘与局部遥测刷新，任务边界不再绘制仪表盘；3D 画面独占整屏并按原生像素渲染");
-    logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 测试全屏=1 同步=Present(0,0)",
-         kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
+    logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 测试全屏=1 联合压力=%s 同步=Present(0,0)",
+         kTestTaskCount, totalTaskSeconds(), g_backW, g_backH, g_jointStress ? L"开" : L"关");
     logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
     logf(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（%.0fs 总时长保护）", kTotalGuardSeconds);
     logLine(L"[thirdparty] 任务 10–15 场景移植自 AIO-Graphics-Test v2.5.1 (Apache-2.0, Copyright 2026 The412Banner)，详见 THIRD_PARTY_NOTICES.md");
@@ -2441,6 +2535,7 @@ static void finishAllTests(bool aborted, bool deviceLost) {
         logf(L"[verdict] 测试中止: 完成 %d/%d 项，通过 %d 项", done, kTestTaskCount, g_testPassed);
     }
     logCpuUsage(L"测试结束");
+    stopCpuStressWorkers();
     ingestDriverLogs(L"测试结束");
     logKgslSummary();
     flushLogFile();
@@ -4003,7 +4098,7 @@ static COLORREF logLineColor(const std::wstring& s) {
     if (s.find(L"[stat]") != std::wstring::npos) return C_LOG_STAT;
     if (s.find(L"[stage]") != std::wstring::npos) return C_LOG_STAGE;
     if (s.find(L"[driver]") != std::wstring::npos || s.find(L"[kgsl]") != std::wstring::npos ||
-        s.find(L"[cpu]") != std::wstring::npos) return C_LOG_STAGE;
+        s.find(L"[cpu]") != std::wstring::npos || s.find(L"[joint]") != std::wstring::npos) return C_LOG_STAGE;
     if (s.find(L"[summary]") != std::wstring::npos || s.find(L"✓") != std::wstring::npos) return C_LOG_OK;
     return C_LOG_NORMAL;
 }
@@ -4191,8 +4286,27 @@ static void paintTaskStrip(HDC dc) {
     } else {
         swprintf_s(meta, L"共 %d 项 · 约 %d 秒", kTestTaskCount, totalTaskSeconds());
     }
-    RECT metaR = {titleR.right, headTop, sr.right - padX - S(2), headTop + headH};
-    drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    // v4.15: 任务序列卡标题右侧的 CPU+GPU 联合压力开关（仅空闲可点击，运行中禁用变暗）。
+    const RECT& tgr = g_taskJointToggleRect;
+    int metaRight = sr.right - padX - S(2);
+    if (tgr.right > tgr.left) {
+        metaRight = tgr.left - S(8);
+        bool on = g_jointStress;
+        bool hot = g_hotJoint && !g_running;
+        COLORREF fill = on ? mixColor(C_INSET, C_ACCENT, g_running ? 0.10f : 0.16f)
+                           : (hot ? C_CHIP : C_INSET);
+        COLORREF edge = on ? mixColor(C_INSET, C_ACCENT, g_running ? 0.30f : 0.55f)
+                           : (hot ? C_LINE_STRONG : C_INSET_EDGE);
+        fillRound(dc, tgr, S(dense ? 9 : 10), fill, edge);
+        int cy = (tgr.top + tgr.bottom) / 2;
+        drawSignalDot(dc, tgr.left + S(10), cy, on ? (g_running ? C_DIM : C_ACCENT) : C_FAINT, fill);
+        RECT tr = {tgr.left + S(18), tgr.top, tgr.right - S(6), tgr.bottom};
+        COLORREF tc = g_running ? C_DIM : (on ? C_ACCENT_HOT : C_TEXT2);
+        drawTextIn(dc, on ? L"联合压力 开" : L"联合压力 关", tr, tc, g_fontMicroUI,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    RECT metaR = {titleR.right, headTop, metaRight, headTop + headH};
+    drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // Three semantic phase lanes: 基础 01-03 / 压力 04-09 / 场景 10-15. Each lane is a
     // rounded inset strip; gutter = accent tick + phase name + total seconds.
@@ -4908,6 +5022,14 @@ static void layoutControls(int w, int h) {
     int gapST = dense ? S(8) : S(12);
     int taskTop = mainBottom - taskH;
     g_taskStripRect = {leftL, taskTop, leftR, mainBottom};
+    {
+        int tPadX = S(dense ? 10 : 14);
+        int tPadTop = S(dense ? 8 : 12);
+        int tW = S(dense ? 100 : 116);
+        int tH = S(dense ? 20 : 22);
+        int tRight = g_taskStripRect.right - tPadX - S(2);
+        g_taskJointToggleRect = {tRight - tW, g_taskStripRect.top + tPadTop, tRight, g_taskStripRect.top + tPadTop + tH};
+    }
     g_stageCardRect = {leftL, mainTop, leftR, std::max(mainTop + S(80), taskTop - gapST)};
     g_canvasCard = g_stageCardRect;
 
@@ -5190,6 +5312,8 @@ static void handleKey(WPARAM vk) {
     } else if (vk == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
         if (isButtonEnabled(BTN_COPY)) startClickRippleCenter(BTN_COPY);
         copyLogToClipboard();
+    } else if (vk == 'J') {
+        toggleJointStress();
     }
 }
 
@@ -5258,6 +5382,14 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 g_hotButton = id;
                 kickUiAnimation();
             }
+            {
+                POINT pt = {x, y};
+                bool hotJ = !g_running && PtInRect(&g_taskJointToggleRect, pt) != FALSE;
+                if (hotJ != g_hotJoint) {
+                    g_hotJoint = hotJ;
+                    kickUiAnimation();
+                }
+            }
             if (!g_trackingMouse) {
                 TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&tme);
@@ -5267,6 +5399,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
         case WM_MOUSELEAVE:
             g_trackingMouse = false;
+            g_hotJoint = false;
             if (g_hotButton != BTN_NONE) {
                 g_hotButton = BTN_NONE;
                 kickUiAnimation();
@@ -5279,6 +5412,13 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 g_focusButton = BTN_NONE;
                 g_showFocus = false;
                 if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            {
+                POINT pt = {x, y};
+                if (PtInRect(&g_taskJointToggleRect, pt) && !g_running) {
+                    toggleJointStress();
+                    return 0;
+                }
             }
             int id = hitButton(x, y);
             if (id != BTN_NONE && isButtonEnabled(id)) {
@@ -5324,7 +5464,8 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 GetCursorPos(&pt);
                 ScreenToClient(hwnd, &pt);
                 int id = hitButton(pt.x, pt.y);
-                if (id != BTN_NONE && isButtonEnabled(id)) {
+                if ((id != BTN_NONE && isButtonEnabled(id)) ||
+                    (!g_running && PtInRect(&g_taskJointToggleRect, pt))) {
                     SetCursor(g_cursorHand);
                     return TRUE;
                 }
@@ -5400,6 +5541,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
         case WM_DESTROY:
+            stopCpuStressWorkers();
             KillTimer(hwnd, 1);
             KillTimer(hwnd, 2);
             KillTimer(hwnd, 3);
@@ -5511,7 +5653,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.14",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.15",
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -5540,7 +5682,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.14 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.15 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
@@ -5548,6 +5690,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     logLine(L"[ui] v4.12 诊断日志增强：自动归并驱动约束日志与 KGSL 频率采样（不改变 v4.11 界面布局）");
     logLine(L"[ui] v4.13 全屏渲染：启动无边框全屏；测试时 3D 画面独占整屏、按原生像素渲染（取消 960×540 上限），结束后恢复仪表盘");
     logLine(L"[ui] v4.14 CPU 占用采样：每秒 [cpu] 记录进程/主线程 CPU ms/s 与系统 CPU%，不改变测试任务与全屏渲染");
+    logLine(L"[ui] v4.15 CPU+GPU 联合压力：任务序列卡标题右侧可切换「联合压力 开/关」（或按 J），开始测试时启动低于正常优先级的 CPU 压力线程与 GPU 并行；默认关");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {

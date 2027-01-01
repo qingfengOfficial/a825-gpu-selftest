@@ -8,7 +8,7 @@ v3.2 在 v3.1 真 3D 渲染与 8 项压力套件基础上，新增第 1 项「�
 
 点「开始测试」后首先运行 2 秒「驱动体检」；体检结果立即写入 `.log`，即使随后手动停止，日志也已包含完整适配性报告。
 
-- **设备与驱动身份**：Adapter 描述、VendorId/DeviceId/SubSysId/Revision、专用显存/共享系统内存、DriverType、FeatureLevel、DXGI AdapterFlags、UMD 驱动版本（`IDXGIDevice::CheckInterfaceSupport`，失败记 INFO 不误判）、`ID3D11Device1` 接口层级、多线程能力、double 精度着色器运算。
+- **设备与驱动身份**：Adapter 描述、VendorId/DeviceId/SubSysId/Revision、专用显存/共享系统内存、DriverType、FeatureLevel、UMD 驱动版本（`IDXGIAdapter::CheckInterfaceSupport`，失败记 INFO 不误判）、`ID3D11Device1` 接口层级、多线程能力、double 精度着色器运算。
 - **格式能力矩阵**：`CheckFormatSupport` + `CheckMultisampleQualityLevels`，覆盖 `BGRA8`、`RGBA8`、`RGBA16F`、`RGBA32F`、`R11G11B10F`、`R16F`、`R32F`、`R8`、`D24S8`、`D32F`、`BC1/BC3/BC7`，输出 support 位表（TEX2D/RT/DS/SRV/MSAA/…）与 2/4/8x MSAA 质量级别。
 - **核心运行时探针（必须通过）**：
   1. 硬件驱动路径（非 WARP 软件回退）与 FeatureLevel ≥ 11_0；

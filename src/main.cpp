@@ -18,6 +18,9 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <cstdlib>
+#include <cwchar>
+#include <cwctype>
 #include <string>
 #include <utility>
 #include <vector>
@@ -432,6 +435,7 @@ static const UINT kMaxRenderH = 540;
 static D3D_FEATURE_LEVEL g_featureLevel = (D3D_FEATURE_LEVEL)0;
 static std::wstring g_adapterDesc = L"(未初始化)";
 static std::wstring g_driverType = L"-";
+static std::wstring g_exeDir;
 static std::wstring g_logDir;
 static std::wstring g_logPath;
 static HANDLE g_logFile = INVALID_HANDLE_VALUE;
@@ -541,6 +545,7 @@ static bool openLogFile() {
         size_t pos = full.find_last_of(L"\\/");
         if (pos != std::wstring::npos) exeDir = full.substr(0, pos);
     }
+    g_exeDir = exeDir;
     SYSTEMTIME st;
     GetLocalTime(&st);
     wchar_t name[128];
@@ -577,6 +582,242 @@ static void closeLogFile() {
         FlushFileBuffers(g_logFile);
         CloseHandle(g_logFile);
         g_logFile = INVALID_HANDLE_VALUE;
+    }
+}
+
+
+// ---------------- v4.12: 驱动约束日志 + KGSL 频率采样 ----------------
+// r7 诊断驱动把 Mesa 约束日志写入 PocketNT 应用 files 目录下的 a825_driver.log；
+// PocketNT 把 Z: 映射到主机根 /，因此 Win32 侧可直接读取该文件与 pocketnt.log 的 GPU 行。
+// 同时 best-effort 读取 Z:\sys\class\kgsl\kgsl-3d0 的当前/上限频率，把频率变化写进自测日志。
+static std::vector<std::wstring> g_driverSeenLines;
+static std::vector<std::wstring> g_driverLoggedSources;
+static bool g_driverAnyFound = false;
+static bool g_driverSummaryPrinted = false;
+static int g_driverLinesLogged = 0;
+static int g_drvTagMaxAll = 0, g_drvTag85Prio = 0, g_drvTag85 = 0;
+static int g_drvPrioOk = 0, g_drvPrioFail = 0;
+static int g_drvPwrOkMax = 0, g_drvPwrOk85 = 0, g_drvPwrFail = 0;
+static int g_drvFlagRej = 0, g_drvBareRetry = 0;
+
+static bool g_kgslProbed = false;
+static bool g_kgslOk = false;
+static int g_kgslSamples = 0;
+static double g_kgslMinKhz = 1e18;
+static double g_kgslPeakKhz = 0.0;
+static double g_kgslSumKhz = 0.0;
+static double g_kgslMaxKhz = 0.0;
+
+static std::wstring trimWide(std::wstring s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) a++;
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) b--;
+    return s.substr(a, b - a);
+}
+
+static bool readHostText(const std::wstring& path, std::wstring& out, size_t maxBytes) {
+    out.clear();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz = {};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0) { CloseHandle(h); return false; }
+    long long start = 0;
+    if ((unsigned long long)sz.QuadPart > (unsigned long long)maxBytes)
+        start = sz.QuadPart - (long long)maxBytes;
+    LARGE_INTEGER pos; pos.QuadPart = start;
+    SetFilePointerEx(h, pos, nullptr, FILE_BEGIN);
+    size_t want = (size_t)(sz.QuadPart - start);
+    std::string bytes(want, '\0');
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, &bytes[0], (DWORD)want, &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got == 0) return false;
+    bytes.resize(got);
+    if (start > 0) {
+        size_t nl = bytes.find('\n');
+        if (nl == std::string::npos) return false;
+        bytes.erase(0, nl + 1);
+    }
+    if (bytes.size() >= 3 && (unsigned char)bytes[0] == 0xEF &&
+        (unsigned char)bytes[1] == 0xBB && (unsigned char)bytes[2] == 0xBF)
+        bytes.erase(0, 3);
+    int need = MultiByteToWideChar(CP_UTF8, 0, bytes.data(), (int)bytes.size(), nullptr, 0);
+    if (need <= 0) return false;
+    out.resize((size_t)need);
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data(), (int)bytes.size(), &out[0], need);
+    out.erase(std::remove(out.begin(), out.end(), L'\r'), out.end());
+    return !out.empty();
+}
+
+static bool isGpuKernelLogLine(const std::wstring& line) {
+    return line.find(L"[vk-loader]") != std::wstring::npos ||
+           line.find(L"[gpu]") != std::wstring::npos ||
+           line.find(L"a825_kgsl_") != std::wstring::npos ||
+           line.find(L"KGSL") != std::wstring::npos ||
+           line.find(L"Turnip") != std::wstring::npos ||
+           line.find(L"Adreno") != std::wstring::npos;
+}
+
+static void classifyDriverLine(const std::wstring& line) {
+    if (line.find(L"a825_kgsl_pwrmax_prio:") != std::wstring::npos) g_drvTagMaxAll++;
+    if (line.find(L"a825_kgsl_pwr85_prio:") != std::wstring::npos) g_drvTag85Prio++;
+    if (line.find(L"a825_kgsl_pwr85:") != std::wstring::npos) g_drvTag85++;
+    if (line.find(L"created with priority 8") != std::wstring::npos) g_drvPrioOk++;
+    if (line.find(L"priority 8 context flags rejected") != std::wstring::npos) g_drvPrioFail++;
+    if (line.find(L"GPU max clock constraint set") != std::wstring::npos) g_drvPwrOkMax++;
+    if (line.find(L"85% GPU clock constraint set") != std::wstring::npos) g_drvPwrOk85++;
+    if (line.find(L"KGSL_PROP_PWR_CONSTRAINT") != std::wstring::npos &&
+        line.find(L"failed") != std::wstring::npos) g_drvPwrFail++;
+    if (line.find(L"KGSL_CONTEXT_PWR_CONSTRAINT rejected") != std::wstring::npos) g_drvFlagRej++;
+    if (line.find(L"retrying bare context") != std::wstring::npos) g_drvBareRetry++;
+}
+
+static void ingestOneDriverFile(const wchar_t* label, const std::wstring& path,
+                                bool filterGpuOnly, size_t maxBytes, int maxLines) {
+    std::wstring content;
+    if (!readHostText(path, content, maxBytes)) return;
+    if (std::find(g_driverLoggedSources.begin(), g_driverLoggedSources.end(), path) ==
+        g_driverLoggedSources.end()) {
+        g_driverLoggedSources.push_back(path);
+        logf(L"[driver] 读取诊断源: %s — %s", label, path.c_str());
+    }
+    g_driverAnyFound = true;
+    std::vector<std::wstring> lines;
+    size_t pos = 0;
+    while (pos <= content.size()) {
+        size_t nl = content.find(L'\n', pos);
+        std::wstring line = (nl == std::wstring::npos) ? content.substr(pos)
+                                                       : content.substr(pos, nl - pos);
+        line = trimWide(line);
+        if (!line.empty()) lines.push_back(line);
+        if (nl == std::wstring::npos) break;
+        pos = nl + 1;
+    }
+    int first = (int)lines.size() > maxLines ? (int)lines.size() - maxLines : 0;
+    for (int i = first; i < (int)lines.size(); ++i) {
+        std::wstring line = lines[(size_t)i];
+        if (filterGpuOnly && !isGpuKernelLogLine(line)) continue;
+        if (line.size() > 400) line.resize(400);
+        if (std::find(g_driverSeenLines.begin(), g_driverSeenLines.end(), line) !=
+            g_driverSeenLines.end()) continue;
+        g_driverSeenLines.push_back(line);
+        classifyDriverLine(line);
+        logf(L"[driver] %s", line.c_str());
+        g_driverLinesLogged++;
+    }
+}
+
+static void logDriverSummary(const wchar_t* when) {
+    if (!g_driverAnyFound) {
+        logLine(L"[driver] 未发现可读的驱动诊断日志：需 r7 诊断驱动写出 a825_driver.log（PocketNT 应用 files 目录），或运行环境提供 Z: 盘读取 pocketnt.log");
+        return;
+    }
+    std::wstring variant = L"未识别（可能为未打补丁驱动）";
+    if (g_drvTagMaxAll > 0) variant = L"r6/满频+高优先级";
+    else if (g_drvTag85Prio > 0) variant = L"r5/85%+高优先级";
+    else if (g_drvTag85 > 0) variant = L"r4/85%";
+    std::wstring prio = g_drvPrioOk > 0 ? L"已接受" :
+                        (g_drvPrioFail > 0 ? L"被拒" : L"未见");
+    std::wstring pwr = g_drvPwrOkMax > 0 ? L"满频成功" :
+                       (g_drvPwrOk85 > 0 ? L"85% 成功" :
+                        (g_drvPwrFail > 0 ? L"失败" : L"未见"));
+    std::wstring s = L"[driver] 约束汇总(";
+    s += when;
+    s += L"): 驱动变体=" + variant;
+    s += L" | 高优先级=" + prio;
+    s += L" | 频率约束=" + pwr;
+    s += L" | PWR 标志被拒=" + std::to_wstring(g_drvFlagRej);
+    s += L" 裸上下文回退=" + std::to_wstring(g_drvBareRetry);
+    s += L" 日志行=" + std::to_wstring(g_driverLinesLogged);
+    logLine(s);
+}
+
+static void ingestDriverLogs(const wchar_t* when) {
+    int before = g_driverLinesLogged;
+    ingestOneDriverFile(L"驱动约束日志", g_exeDir + L"\\a825_driver.log", false, 96 * 1024, 120);
+    ingestOneDriverFile(L"驱动约束日志", L"Z:\\data\\data\\com.pocketnt.app\\files\\a825_driver.log", false, 96 * 1024, 120);
+    ingestOneDriverFile(L"PocketNT 内核日志", L"Z:\\data\\data\\com.pocketnt.app\\files\\pocketnt.log", true, 256 * 1024, 60);
+    if (g_driverLinesLogged > before || !g_driverSummaryPrinted) {
+        logDriverSummary(when);
+        g_driverSummaryPrinted = true;
+    }
+}
+
+static bool readKgslNumber(const std::wstring& path, double& khz) {
+    std::wstring t;
+    if (!readHostText(path, t, 128)) return false;
+    t = trimWide(t);
+    const wchar_t* p = t.c_str();
+    while (*p && !iswdigit(*p) && *p != L'-') ++p;
+    if (!*p) return false;
+    wchar_t* end = nullptr;
+    double v = wcstod(p, &end);
+    if (end == p) return false;
+    if (v > 1.0e7) v /= 1000.0; // gpuclk 可能是 Hz，统一成 kHz
+    khz = v;
+    return true;
+}
+
+static bool readKgslClock(double& curKhz, double& maxKhz) {
+    static const wchar_t* kCur[] = {
+        L"Z:\\sys\\class\\kgsl\\kgsl-3d0\\gpuclk",
+        L"Z:\\sys\\class\\kgsl\\kgsl-3d0\\devfreq\\cur_freq",
+    };
+    curKhz = 0.0;
+    maxKhz = 0.0;
+    bool got = false;
+    for (const wchar_t* p : kCur) {
+        if (readKgslNumber(p, curKhz)) { got = true; break; }
+    }
+    if (!got) return false;
+    readKgslNumber(L"Z:\\sys\\class\\kgsl\\kgsl-3d0\\devfreq\\max_freq", maxKhz);
+    return true;
+}
+
+static void sampleKgslClock(const wchar_t* tag) {
+    double cur = 0.0, maxKhz = 0.0;
+    bool ok = readKgslClock(cur, maxKhz);
+    if (!g_kgslProbed) {
+        g_kgslProbed = true;
+        if (ok) {
+            g_kgslOk = true;
+            std::wstring gov;
+            readHostText(L"Z:\\sys\\class\\kgsl\\kgsl-3d0\\devfreq\\governor", gov, 128);
+            gov = trimWide(gov);
+            logf(L"[kgsl] 频率日志通道就绪: Z:\\sys\\class\\kgsl\\kgsl-3d0 (governor=%s)",
+                 gov.empty() ? L"-" : gov.c_str());
+        } else {
+            g_kgslOk = false;
+            logLine(L"[kgsl] 频率日志不可用：无法经 Z:\\sys\\class\\kgsl\\kgsl-3d0 读取当前频率（SELinux 限制或路径不存在），仅保留驱动日志与测试统计");
+            return;
+        }
+    }
+    if (!g_kgslOk || !ok) return;
+    g_kgslSamples++;
+    g_kgslSumKhz += cur;
+    if (cur < g_kgslMinKhz) g_kgslMinKhz = cur;
+    if (cur > g_kgslPeakKhz) g_kgslPeakKhz = cur;
+    if (maxKhz > 0.0) g_kgslMaxKhz = maxKhz;
+    if (maxKhz > 0.0) {
+        logf(L"[kgsl] %s: GPU 当前 %.0f MHz / 上限 %.0f MHz（采样 %d）",
+             tag, cur / 1000.0, maxKhz / 1000.0, g_kgslSamples);
+    } else {
+        logf(L"[kgsl] %s: GPU 当前 %.0f MHz（采样 %d）", tag, cur / 1000.0, g_kgslSamples);
+    }
+}
+
+static void logKgslSummary() {
+    if (!g_kgslOk || g_kgslSamples <= 0) return;
+    double avg = g_kgslSumKhz / (double)g_kgslSamples;
+    if (g_kgslMaxKhz > 0.0) {
+        logf(L"[kgsl] 全程采样 %d 次: 最低=%.0f MHz 最高=%.0f MHz 平均=%.0f MHz 上限=%.0f MHz",
+             g_kgslSamples, g_kgslMinKhz / 1000.0, g_kgslPeakKhz / 1000.0,
+             avg / 1000.0, g_kgslMaxKhz / 1000.0);
+    } else {
+        logf(L"[kgsl] 全程采样 %d 次: 最低=%.0f MHz 最高=%.0f MHz 平均=%.0f MHz",
+             g_kgslSamples, g_kgslMinKhz / 1000.0, g_kgslPeakKhz / 1000.0, avg / 1000.0);
     }
 }
 
@@ -1755,13 +1996,15 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.11) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.12) ===");
     logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
     logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
     logf(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（%.0fs 总时长保护）", kTotalGuardSeconds);
     logLine(L"[thirdparty] 任务 10–15 场景移植自 AIO-Graphics-Test v2.5.1 (Apache-2.0, Copyright 2026 The412Banner)，详见 THIRD_PARTY_NOTICES.md");
+    ingestDriverLogs(L"开始测试");
+    sampleKgslClock(L"开始测试");
     flushLogFile();
     beginTask(0);
 }
@@ -1865,6 +2108,7 @@ static void beginTask(int idx) {
         g_compatFail = 0;
         runDriverCompatProbe();
     }
+    sampleKgslClock(d.name);
 
     // v4.3：在任务计时开始前同步刷新一次主界面（新任务高亮、上一项芯片结果、
     // 统计卡、日志与状态栏）；绘制耗时只记录到 [ui]，不计入帧间隔与任务时长。
@@ -2038,6 +2282,8 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     } else {
         logf(L"[verdict] 测试中止: 完成 %d/%d 项，通过 %d 项", done, kTestTaskCount, g_testPassed);
     }
+    ingestDriverLogs(L"测试结束");
+    logKgslSummary();
     flushLogFile();
     syncStatsCardToTask(g_taskIndex);
 
@@ -3596,6 +3842,7 @@ static COLORREF logLineColor(const std::wstring& s) {
     if (s.find(L"[warn]") != std::wstring::npos) return C_LOG_WARN;
     if (s.find(L"[stat]") != std::wstring::npos) return C_LOG_STAT;
     if (s.find(L"[stage]") != std::wstring::npos) return C_LOG_STAGE;
+    if (s.find(L"[driver]") != std::wstring::npos || s.find(L"[kgsl]") != std::wstring::npos) return C_LOG_STAGE;
     if (s.find(L"[summary]") != std::wstring::npos || s.find(L"✓") != std::wstring::npos) return C_LOG_OK;
     return C_LOG_NORMAL;
 }
@@ -5023,7 +5270,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.11",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.12",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -5049,11 +5296,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.11 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.12 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
     logLine(L"[ui] v4.11 软仪器台再设计：悬浮圆角卡片壳体 · 圆角阶段泳道与双行步骤芯片 · 圆角遥测/图表/状态/日志内嵌卡片 · 胶囊按钮与圆角视口");
+    logLine(L"[ui] v4.12 诊断日志增强：自动归并驱动约束日志与 KGSL 频率采样（不改变 v4.11 界面布局）");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {
@@ -5094,6 +5342,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         logLine(L"[d3d] 初始化失败 ✗ 无法运行 GPU 自测（见上方错误）");
         updateHeader(L"初始化失败 · 查看运行日志");
     }
+    ingestDriverLogs(L"启动/D3D 初始化后");
+    sampleKgslClock(L"启动");
     InvalidateRect(g_main, nullptr, FALSE);
     InvalidateRect(g_render, nullptr, FALSE);
 

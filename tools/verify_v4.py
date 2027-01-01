@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.11 (soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.12 (v4.12 driver/KGSL diagnostic logging layered on v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,24 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.11" in main, "main.cpp missing v4.11 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.11)" in main, "main.cpp missing v4.11 start log")
+check("A825 GPU 渲染自测 v4.12" in main, "main.cpp missing v4.12 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.12)" in main, "main.cpp missing v4.12 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.11.0.0"' in rc and '"ProductVersion", "4.11.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.11.0.0")
-check("FILEVERSION 4,11,0,0" in rc and "PRODUCTVERSION 4,11,0,0" in rc, "app.rc fixed FILEVERSION is not 4,11,0,0")
+check('"FileVersion", "4.12.0.0"' in rc and '"ProductVersion", "4.12.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.12.0.0")
+check("FILEVERSION 4,12,0,0" in rc and "PRODUCTVERSION 4,12,0,0" in rc, "app.rc fixed FILEVERSION is not 4,12,0,0")
+
+# v4.12: driver constraint log + KGSL frequency sampling added to the self-test log.
+check("v4.12 诊断日志增强" in main, "v4.12 diagnostic logging log line missing")
+check("a825_driver.log" in main, "v4.12 missing a825_driver.log reader")
+check("Z:\\\\data\\\\data\\\\com.pocketnt.app\\\\files\\\\pocketnt.log" in main, "v4.12 missing pocketnt.log reader")
+check("Z:\\\\sys\\\\class\\\\kgsl\\\\kgsl-3d0\\\\gpuclk" in main, "v4.12 missing KGSL gpuclk reader")
+check("Z:\\\\sys\\\\class\\\\kgsl\\\\kgsl-3d0\\\\devfreq\\\\cur_freq" in main, "v4.12 missing KGSL devfreq reader")
+check("ingestDriverLogs(L\"启动/D3D 初始化后\")" in main, "v4.12 startup driver log ingest missing")
+check("ingestDriverLogs(L\"开始测试\")" in main, "v4.12 test-start driver log ingest missing")
+check("ingestDriverLogs(L\"测试结束\")" in main, "v4.12 test-finish driver log ingest missing")
+check("sampleKgslClock(L\"启动\")" in main, "v4.12 startup KGSL sample missing")
+check("logKgslSummary();" in main, "v4.12 KGSL summary missing")
+check("KGSL_PROP_PWR_CONSTRAINT" in main and "created with priority 8" in main, "v4.12 driver constraint classification missing")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -524,4 +537,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.11 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.12 source checks passed")

@@ -1,6 +1,8 @@
-# A825 GPU 压力自测与驱动适配性体检 v4.11（Windows ARM64）
+# A825 GPU 压力自测与驱动适配性体检 v4.12（Windows ARM64）
 
 用于在 PocketNT（Windows ARM 环境）或 Windows 11 ARM 电脑上，对当前 D3D11 GPU 驱动（Turnip / 系统驱动）做**适配性查询体检 + 压力测试**，并输出可量化日志。
+
+v4.12 针对「日志功能加到测试程序上」：在 v4.11 界面与任务体系不变的前提下，给自测程序加入**驱动约束日志 + KGSL 频率采样**——启动/开始/结束时自动归并 `a825_driver.log`（r7 诊断驱动经 PocketNT `Z:` 可读）与 `pocketnt.log` 中的 GPU 行，输出 `[driver]` 约束汇总（驱动变体 / 高优先级 / 频率约束 / PWR 标志回退）；每项任务边界读取 `Z:\sys\class\kgsl\kgsl-3d0` 的当前/上限频率写 `[kgsl]` 行并在结束时汇总最低/最高/平均 MHz。**纯 C++ Win32、零新增依赖；15 项任务定义、时序、通过线、240 秒保护、D3D 逻辑与 v4.3 重绘隔离均不变。**
 
 v4.11 针对用户反馈「设计不好看整体 UI 太方了」，把 v4.8–v4.10 的「通栏直边 + 发丝线分区」仪器台换成**软仪器台（悬浮圆角卡片壳体）**：页头、左侧渲染舞台卡、任务序列卡、右侧遥测栏卡全部变成浮在深色窗口背景上的圆角面板（圆角 17–22 逻辑 px，`C_PANEL` 面板 + `C_PANEL_EDGE` 柔边），取消通栏页头分隔线与满幅侧栏右边贴边；渲染视口、遥测读数表、帧率记录图、状态条、日志控制台改为圆角内嵌卡片；任务序列保留 v4.10 三阶段程序带与双行步骤单元，但每条阶段泳道变成圆角条、每个任务变成带柔边与圆角左侧状态胶囊的步骤芯片；底部按钮改为更圆的 13–15 px 主按钮与 11–12 px 次按钮，状态进度轨改为圆角段。`design-preview/redesign-v411.html` 与 6 张 `v411-*.png` 给出紧凑/常规、运行/极端数据/待机六态预览。**纯 C++ Win32 自绘、零新增依赖；15 项任务、时长、97% 通过线、240 秒保护、D3D 逻辑、v4.3 重绘隔离、v4.6 实时局部刷新与 v4.10 三阶段结构均保持不变。**
 
@@ -25,6 +27,16 @@ v4.2 修复 PocketNT 真机（约 250% 缩放、矮屏）暴露的布局与状�
 v4.1 在 v4.0 基础上继续打磨自研 Win32 GUI 的视觉与交互（按钮微动效、焦点环、状态条语义着色、帧率走势峰值、日志跟随状态、空闲/通过/未通过/中止状态图标），**15 项任务、时序、着色器与判定逻辑均不变**。
 
 v4.0 回到自研 Win32 GUI 程序，保留原有界面、任务条带、运行日志、自动停止与防频闪离屏拷贝路径，并把第三方开源项目 **AIO-Graphics-Test v2.5.1**（Apache-2.0，作者 The412Banner）的 6 个成熟 3D 着色器场景直接移植进自研任务体系：任务总数扩为 **15 项**，预计约 **111 秒**，全部结束自动停止，240 秒总时长保护。第三方归属与许可见 `THIRD_PARTY_NOTICES.md` 与 `LICENSE-AIO.txt`。
+
+## v4.12 新增：驱动约束日志 + KGSL 频率采样（自动写入自测 .log）
+
+**为什么加**：r4–r6 驱动的 KGSL 约束（85%/MAX 频率、priority 8、并发分箱）只打印到 Android logcat，PocketNT 的 Win32 自测程序不能直接读 logcat；此前只能另抓 logcat 或翻 `pocketnt.log` 猜约束是否被内核接受。v4.12 把这份证据并入自测日志：
+
+- **驱动诊断日志归并**：在启动（D3D 初始化后）、开始测试、测试结束三个时机读取 `a825_driver.log`（依次查找 exe 同目录、`Z:\data\data\com.pocketnt.app\files\a825_driver.log`），以及 `Z:\data\data\com.pocketnt.app\files\pocketnt.log` 中 `[vk-loader]` / `[gpu]` / `a825_kgsl_` / `KGSL` / `Turnip` / `Adreno` 行；去重后以 `[driver]` 前缀写入运行日志与 `.log` 文件，并输出 `[driver] 约束汇总(...)`：驱动变体（r6 满频+高优先级 / r5 85%+高优先级 / r4 85%）、高优先级接受或被拒、频率约束 MAX/85% 成功或失败、PWR 标志被拒次数、裸上下文回退次数。
+- **KGSL 频率采样**：启动、开始测试与每项任务开始时经 `Z:\sys\class\kgsl\kgsl-3d0` 读取当前频率（`gpuclk` 优先，退回 `devfreq/cur_freq`）、上限（`devfreq/max_freq`）和 governor，写 `[kgsl] <时刻>: GPU 当前 X MHz / 上限 Y MHz（采样 n）`；测试结束汇总最低/最高/平均/上限 MHz。若 SELinux 拒绝或路径不存在，只打印一次「频率日志不可用」，不影响测试。
+- **零界面改动 / 零测量行为改动**：沿用 v4.11 界面与全部 15 项任务、时长、97% 通过线、240 秒保护、D3D 逻辑；新增日志走既有 `logLine()`，运行期仍不触发重绘，不改变帧间隔与判定。日志卡里 `[driver]` / `[kgsl]` 行用紫色 `C_LOG_STAGE` 区分。
+- **配套 r7 诊断驱动（可选）**：r7 = r6 的全部性能行为（PWR_MAX + priority 8 + 并发分箱 + ThinLTO）叠加 Mesa Android logger 镜像：每条 Mesa 日志同时追加到 `/data/user/0/com.pocketnt.app/files/a825_driver.log` 与 stderr（也会进 `pocketnt.log`）。不装 r7 时自测程序仍能读 `pocketnt.log` 的 GPU 行与 KGSL 频率，但 `[driver]` 约束行需要 r7。
+- **验收**：`python3 tools/verify_v4.py` 静态检查 v4.12 版本号、`a825_driver.log` / `pocketnt.log` / `gpuclk` 路径、启动/开始/结束采集调用与约束分类 token。
 
 ## v4.11 新增：软仪器台再设计（悬浮圆角卡片壳体）
 

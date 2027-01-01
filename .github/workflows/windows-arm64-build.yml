@@ -33,7 +33,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Fur pixel shader compile failed" }
           & $fxc.FullName /nologo /T ps_5_0 /E PSPattern /Fh src\shaders_ps_pattern.h /Vn g_PSPatternShader src\shaders.hlsl
           if ($LASTEXITCODE -ne 0) { throw "Pattern pixel shader compile failed" }
-          Get-Item src\shaders_vs.h, src\shaders_ps.h, src\shaders_ps_copy.h, src\shaders_ps_fur.h, src\shaders_ps_pattern.h | Select-Object Name, Length
+          & $fxc.FullName /nologo /T vs_5_0 /E VS3D /Fh src\shaders_vs3d.h /Vn g_VS3DShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "3D vertex shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PS3D /Fh src\shaders_ps3d.h /Vn g_PS3DShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "3D pixel shader compile failed" }
+          Get-Item src\shaders_vs.h, src\shaders_ps.h, src\shaders_ps_copy.h, src\shaders_ps_fur.h, src\shaders_ps_pattern.h, src\shaders_vs3d.h, src\shaders_ps3d.h | Select-Object Name, Length
 
       - name: Configure and build ARM64 (MSVC x64_arm64 + Ninja)
         shell: pwsh

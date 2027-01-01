@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "qingfengOfficial"
             VALUE "FileDescription", "A825 GPU Render SelfTest (Windows ARM64 / D3D11)"
-            VALUE "FileVersion", "3.0.0.0"
+            VALUE "FileVersion", "3.1.0.0"
             VALUE "InternalName", "A825GpuSelfTest"
             VALUE "OriginalFilename", "A825GpuSelfTest.exe"
             VALUE "ProductName", "A825 GPU SelfTest"
-            VALUE "ProductVersion", "3.0.0.0"
+            VALUE "ProductVersion", "3.1.0.0"
         END
     END
     BLOCK "VarFileInfo"

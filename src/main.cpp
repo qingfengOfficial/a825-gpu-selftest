@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,8 @@
 #include "shaders_ps_copy.h"
 #include "shaders_ps_fur.h"
 #include "shaders_ps_pattern.h"
+#include "shaders_vs3d.h"
+#include "shaders_ps3d.h"
 
 #ifndef PROCESSOR_ARCHITECTURE_ARM64
 #define PROCESSOR_ARCHITECTURE_ARM64 12
@@ -68,11 +71,12 @@ enum ButtonId : int {
     BTN_OPEN = 4
 };
 
-// v3.0: market-style GPU stress suite (FurMark / 3DMark / OCCT inspired) with auto-stop.
+// v3.1: market-style GPU stress suite + real 3D scene (instanced mesh, depth buffer, lighting).
 enum TaskKind : int {
     TK_CLEAR = 0,     // clear + Present smoke check
+    TK_SCENE3D,       // real 3D mesh rendering: instanced torus, depth buffer, lighting
     TK_FUR,           // FurMark-style ray-marched furry torus burn-in
-    TK_LOOPS,         // 3DMark-style repeated loops + frame-rate stability score
+    TK_LOOPS,         // 3DMark-style repeated 3D scene loops + frame-rate stability score
     TK_ADAPTIVE,      // OCCT-style variable load / transient switching
     TK_VRAM,          // VRAM write + read-back + pixel-accurate verification
     TK_SCALING,       // offscreen scale switching (50% <-> 100%)
@@ -90,13 +94,14 @@ struct TestTaskDef {
 };
 
 static const TestTaskDef kTestTasks[] = {
-    {L"呈现检查", L"清屏 + Present(0,0) 冒烟检查",                 TK_CLEAR,    1,  0.5f, 2.0f,  false},
-    {L"甜甜圈",   L"FurMark 式光线步进毛绒圆环单次烤机",           TK_FUR,      0,  1.0f, 10.0f, false},
-    {L"循环稳定", L"3DMark 式 4 轮循环，帧率稳定性 ≥97% 通过",      TK_LOOPS,    12, 1.0f, 12.0f, false},
-    {L"自适变载", L"OCCT 式变载/瞬态切换 25→50→75→100→10→100%",   TK_ADAPTIVE, 24, 1.0f, 8.0f,  false},
-    {L"显存校验", L"VRAM 1024×1024 图案回读逐像素校验",            TK_VRAM,     0,  1.0f, 4.0f,  false},
-    {L"缩放切换", L"离屏渲染区 100% ↔ 50% 切换 + PSCopy 拉伸",    TK_SCALING,  12, 1.0f, 3.0f,  true},
-    {L"持续烤机", L"FurMark 式持续高负载烤机",                     TK_SUSTAINED,0,  1.0f, 10.0f, false},
+    {L"呈现检查", L"清屏 + Present(0,0) 冒烟检查",                         TK_CLEAR,    1,  0.5f, 2.0f,  false},
+    {L"3D场景",   L"真 3D：64 实例化环面网格 / 顶点+索引+实例缓冲 / D24S8 深度缓冲 / 动态光照", TK_SCENE3D, 0, 1.0f, 12.0f, false},
+    {L"循环稳定", L"3DMark 式 3D 场景 4 轮循环，帧率稳定性 ≥97% 通过",      TK_LOOPS,    0,  1.0f, 12.0f, false},
+    {L"自适变载", L"OCCT 式变载/瞬态切换 25→50→75→100→10→100%",           TK_ADAPTIVE, 24, 1.0f, 8.0f,  false},
+    {L"显存校验", L"VRAM 1024×1024 图案回读逐像素校验",                    TK_VRAM,     0,  1.0f, 4.0f,  false},
+    {L"缩放切换", L"离屏渲染区 100% ↔ 50% 切换 + PSCopy 拉伸",            TK_SCALING,  12, 1.0f, 3.0f,  true},
+    {L"甜甜圈",   L"FurMark 式光线步进毛绒圆环单次烤机",                   TK_FUR,      0,  1.0f, 10.0f, false},
+    {L"持续烤机", L"FurMark 式持续高负载烤机",                             TK_SUSTAINED,0,  1.0f, 10.0f, false},
 };
 static const int kTestTaskCount = (int)(sizeof(kTestTasks) / sizeof(kTestTasks[0]));
 
@@ -124,6 +129,31 @@ struct FrameCB {
     float resX;
     float resY;
 };
+// ---- v3.1 real 3D scene data ----
+struct Mat4 { float m[16]; };
+
+struct V3D {
+    float px, py, pz;
+    float nx, ny, nz;
+    float u, v;
+};
+
+struct I3D {
+    float m[16];
+    float r, g, b, a;
+};
+
+struct Scene3DCB {
+    float viewProj[16];
+    float camPos[4];
+    float lightDir[4];
+    float params[4];
+};
+
+static const UINT k3dInstances = 64;
+static const int k3dNu = 96;
+static const int k3dNv = 48;
+
 
 static HINSTANCE g_inst = nullptr;
 static HWND g_main = nullptr;
@@ -193,6 +223,18 @@ static ID3D11PixelShader* g_ps = nullptr;
 static ID3D11PixelShader* g_psCopy = nullptr;
 static ID3D11PixelShader* g_psFur = nullptr;
 static ID3D11PixelShader* g_psPattern = nullptr;
+static ID3D11VertexShader* g_vs3d = nullptr;
+static ID3D11PixelShader* g_ps3d = nullptr;
+static ID3D11InputLayout* g_il3d = nullptr;
+static ID3D11Buffer* g_vb3d = nullptr;
+static ID3D11Buffer* g_ib3d = nullptr;
+static ID3D11Buffer* g_inst3d = nullptr;
+static ID3D11Buffer* g_cb3d = nullptr;
+static ID3D11Texture2D* g_depth3dTex = nullptr;
+static ID3D11DepthStencilView* g_dsv3d = nullptr;
+static ID3D11RasterizerState* g_rs3d = nullptr;
+static UINT g_indexCount3d = 0;
+static bool g_3dReady = false;
 static ID3D11Buffer* g_cb = nullptr;
 static ID3D11Texture2D* g_vramTex = nullptr;
 static ID3D11RenderTargetView* g_vramRtv = nullptr;
@@ -461,9 +503,242 @@ static HRESULT createVramResources() {
     return S_OK;
 }
 
+// ---------------- v3.1 3D math & resources ----------------
+static Mat4 matIdentity() {
+    Mat4 r = {};
+    r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.0f;
+    return r;
+}
+
+static Mat4 matMul(const Mat4& a, const Mat4& b) {
+    Mat4 c = {};
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            c.m[i * 4 + j] = a.m[i * 4 + 0] * b.m[0 * 4 + j] +
+                             a.m[i * 4 + 1] * b.m[1 * 4 + j] +
+                             a.m[i * 4 + 2] * b.m[2 * 4 + j] +
+                             a.m[i * 4 + 3] * b.m[3 * 4 + j];
+        }
+    }
+    return c;
+}
+
+static Mat4 matTranslation(float x, float y, float z) {
+    Mat4 r = matIdentity();
+    r.m[12] = x; r.m[13] = y; r.m[14] = z;
+    return r;
+}
+
+static Mat4 matScale(float s) {
+    Mat4 r = matIdentity();
+    r.m[0] = r.m[5] = r.m[10] = s;
+    return r;
+}
+
+static Mat4 matRotX(float a) {
+    Mat4 r = matIdentity();
+    float c = cosf(a), s = sinf(a);
+    r.m[5] = c; r.m[6] = s; r.m[9] = -s; r.m[10] = c;
+    return r;
+}
+
+static Mat4 matRotY(float a) {
+    Mat4 r = matIdentity();
+    float c = cosf(a), s = sinf(a);
+    r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c;
+    return r;
+}
+
+// Left-handed look-at, row-vector convention (v * M).
+static Mat4 matLookAtLH(float ex, float ey, float ez, float tx, float ty, float tz) {
+    float zx = tx - ex, zy = ty - ey, zz = tz - ez;
+    float zl = sqrtf(zx * zx + zy * zy + zz * zz);
+    if (zl < 1e-6f) { zx = 0.0f; zy = 0.0f; zz = 1.0f; }
+    else { zx /= zl; zy /= zl; zz /= zl; }
+    // x = normalize(cross(up=(0,1,0), z))
+    float xx = zz, xy = 0.0f, xz = -zx;
+    float xl = sqrtf(xx * xx + xy * xy + xz * xz);
+    if (xl < 1e-6f) { xx = 1.0f; xy = 0.0f; xz = 0.0f; }
+    else { xx /= xl; xy /= xl; xz /= xl; }
+    // y = cross(z, x)
+    float yx = zy * xz - zz * xy;
+    float yy = zz * xx - zx * xz;
+    float yz = zx * xy - zy * xx;
+    Mat4 r = {};
+    r.m[0] = xx; r.m[1] = yx; r.m[2] = zx; r.m[3] = 0.0f;
+    r.m[4] = xy; r.m[5] = yy; r.m[6] = zy; r.m[7] = 0.0f;
+    r.m[8] = xz; r.m[9] = yz; r.m[10] = zz; r.m[11] = 0.0f;
+    r.m[12] = -(xx * ex + xy * ey + xz * ez);
+    r.m[13] = -(yx * ex + yy * ey + yz * ez);
+    r.m[14] = -(zx * ex + zy * ey + zz * ez);
+    r.m[15] = 1.0f;
+    return r;
+}
+
+// Left-handed perspective projection, row-vector convention (v * M), depth 0..1.
+static Mat4 matPerspectiveLH(float fovYRad, float aspect, float zn, float zf) {
+    Mat4 r = {};
+    float ys = 1.0f / tanf(fovYRad * 0.5f);
+    float xs = ys / (aspect > 0.001f ? aspect : 1.0f);
+    r.m[0] = xs;
+    r.m[5] = ys;
+    r.m[10] = zf / (zf - zn);
+    r.m[11] = 1.0f;
+    r.m[14] = -zn * zf / (zf - zn);
+    return r;
+}
+
+static void releaseDepth3D() {
+    if (g_dsv3d) { g_dsv3d->Release(); g_dsv3d = nullptr; }
+    if (g_depth3dTex) { g_depth3dTex->Release(); g_depth3dTex = nullptr; }
+}
+
+static HRESULT createDepth3DTarget() {
+    releaseDepth3D();
+    if (!g_device || g_backW == 0 || g_backH == 0) return E_FAIL;
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = g_backW;
+    d.Height = g_backH;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    HRESULT hr = g_device->CreateTexture2D(&d, nullptr, &g_depth3dTex);
+    if (FAILED(hr)) { releaseDepth3D(); return hr; }
+    D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
+    dv.Format = d.Format;
+    dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    dv.Texture2D.MipLevels = 1;
+    hr = g_device->CreateDepthStencilView(g_depth3dTex, &dv, &g_dsv3d);
+    if (FAILED(hr)) { releaseDepth3D(); return hr; }
+    return S_OK;
+}
+
+static void release3DResources() {
+    if (g_rs3d) { g_rs3d->Release(); g_rs3d = nullptr; }
+    if (g_cb3d) { g_cb3d->Release(); g_cb3d = nullptr; }
+    if (g_inst3d) { g_inst3d->Release(); g_inst3d = nullptr; }
+    if (g_ib3d) { g_ib3d->Release(); g_ib3d = nullptr; }
+    if (g_vb3d) { g_vb3d->Release(); g_vb3d = nullptr; }
+    if (g_il3d) { g_il3d->Release(); g_il3d = nullptr; }
+    if (g_ps3d) { g_ps3d->Release(); g_ps3d = nullptr; }
+    if (g_vs3d) { g_vs3d->Release(); g_vs3d = nullptr; }
+    releaseDepth3D();
+    g_3dReady = false;
+}
+
+static HRESULT create3DResources() {
+    if (!g_device) return E_FAIL;
+    HRESULT hr = S_OK;
+    hr = g_device->CreateVertexShader(g_VS3DShader, sizeof(g_VS3DShader), nullptr, &g_vs3d);
+    if (FAILED(hr)) return hr;
+    hr = g_device->CreatePixelShader(g_PS3DShader, sizeof(g_PS3DShader), nullptr, &g_ps3d);
+    if (FAILED(hr)) return hr;
+
+    D3D11_INPUT_ELEMENT_DESC elems[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"INSTANCE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 64, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    hr = g_device->CreateInputLayout(elems, ARRAYSIZE(elems), g_VS3DShader, sizeof(g_VS3DShader), &g_il3d);
+    if (FAILED(hr)) return hr;
+
+    // Torus mesh (major radius 1.0, minor 0.36), smooth normals + UV.
+    const float kPi = 3.14159265358979323846f;
+    const float kMajor = 1.0f;
+    const float kMinor = 0.36f;
+    std::vector<V3D> verts;
+    verts.reserve((size_t)(k3dNu + 1) * (k3dNv + 1));
+    for (int i = 0; i <= k3dNu; ++i) {
+        float u = (float)i / (float)k3dNu * 2.0f * kPi;
+        float cu = cosf(u), su = sinf(u);
+        for (int j = 0; j <= k3dNv; ++j) {
+            float v = (float)j / (float)k3dNv * 2.0f * kPi;
+            float cv = cosf(v), sv = sinf(v);
+            V3D vv;
+            vv.px = (kMajor + kMinor * cv) * cu;
+            vv.py = kMinor * sv;
+            vv.pz = (kMajor + kMinor * cv) * su;
+            vv.nx = cv * cu;
+            vv.ny = sv;
+            vv.nz = cv * su;
+            vv.u = (float)i / (float)k3dNu;
+            vv.v = (float)j / (float)k3dNv;
+            verts.push_back(vv);
+        }
+    }
+    std::vector<unsigned int> idx;
+    idx.reserve((size_t)k3dNu * k3dNv * 6);
+    for (int i = 0; i < k3dNu; ++i) {
+        for (int j = 0; j < k3dNv; ++j) {
+            unsigned int a = (unsigned int)(i * (k3dNv + 1) + j);
+            unsigned int b = (unsigned int)((i + 1) * (k3dNv + 1) + j);
+            unsigned int c = (unsigned int)((i + 1) * (k3dNv + 1) + j + 1);
+            unsigned int d = (unsigned int)(i * (k3dNv + 1) + j + 1);
+            idx.push_back(a); idx.push_back(b); idx.push_back(c);
+            idx.push_back(a); idx.push_back(c); idx.push_back(d);
+        }
+    }
+    g_indexCount3d = (UINT)idx.size();
+
+    D3D11_BUFFER_DESC vb = {};
+    vb.Usage = D3D11_USAGE_IMMUTABLE;
+    vb.ByteWidth = (UINT)(verts.size() * sizeof(V3D));
+    vb.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vbInit = { verts.data(), 0, 0 };
+    hr = g_device->CreateBuffer(&vb, &vbInit, &g_vb3d);
+    if (FAILED(hr)) return hr;
+
+    D3D11_BUFFER_DESC ib = {};
+    ib.Usage = D3D11_USAGE_IMMUTABLE;
+    ib.ByteWidth = (UINT)(idx.size() * sizeof(unsigned int));
+    ib.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA ibInit = { idx.data(), 0, 0 };
+    hr = g_device->CreateBuffer(&ib, &ibInit, &g_ib3d);
+    if (FAILED(hr)) return hr;
+
+    D3D11_BUFFER_DESC inst = {};
+    inst.Usage = D3D11_USAGE_DYNAMIC;
+    inst.ByteWidth = (UINT)(sizeof(I3D) * k3dInstances);
+    inst.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    inst.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = g_device->CreateBuffer(&inst, nullptr, &g_inst3d);
+    if (FAILED(hr)) return hr;
+
+    D3D11_BUFFER_DESC cb = {};
+    cb.Usage = D3D11_USAGE_DYNAMIC;
+    cb.ByteWidth = (UINT)((sizeof(Scene3DCB) + 15) & ~15u);
+    cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = g_device->CreateBuffer(&cb, nullptr, &g_cb3d);
+    if (FAILED(hr)) return hr;
+
+    D3D11_RASTERIZER_DESC rs = {};
+    rs.FillMode = D3D11_FILL_SOLID;
+    rs.CullMode = D3D11_CULL_NONE;
+    rs.FrontCounterClockwise = FALSE;
+    rs.DepthClipEnable = TRUE;
+    rs.MultisampleEnable = FALSE;
+    hr = g_device->CreateRasterizerState(&rs, &g_rs3d);
+    if (FAILED(hr)) return hr;
+
+    logf(L"[d3d] 3D 场景资源: 环面网格 %dx%d 顶点=%zu 索引=%u 三角形=%u 实例=%u (VB/IB/实例缓冲/D24S8 深度缓冲)",
+         k3dNu, k3dNv, verts.size(), g_indexCount3d, g_indexCount3d / 3, k3dInstances);
+    g_3dReady = true;
+    return S_OK;
+}
+
 static void cleanupD3D() {
     g_d3dOk = false;
     if (g_context) g_context->ClearState();
+    release3DResources();
     releaseOffscreen();
     releaseVramResources();
     if (g_cb) { g_cb->Release(); g_cb = nullptr; }
@@ -486,7 +761,8 @@ static HRESULT createRenderTarget() {
     if (FAILED(hr)) return hr;
     hr = g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
     back->Release();
-    return hr;
+    if (FAILED(hr)) return hr;
+    return createDepth3DTarget();
 }
 
 static HRESULT createOffscreenTarget() {
@@ -677,9 +953,15 @@ static bool initD3D(HWND hwnd) {
         return false;
     }
 
+    hr = create3DResources();
+    if (FAILED(hr)) {
+        logf(L"[d3d] 创建 3D 场景资源失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
     hr = createRenderTarget();
     if (FAILED(hr)) {
-        logf(L"[d3d] CreateRenderTargetView 失败: %s", formatHr(hr).c_str());
+        logf(L"[d3d] CreateRenderTargetView/深度缓冲 失败: %s", formatHr(hr).c_str());
         cleanupD3D();
         return false;
     }
@@ -690,8 +972,9 @@ static bool initD3D(HWND hwnd) {
         return false;
     }
 
-    logf(L"[d3d] Shader 字节码: VS=%zu bytes PS=%zu bytes PSCopy=%zu bytes PSFur=%zu bytes PSPattern=%zu bytes",
-         sizeof(g_VSShader), sizeof(g_PSShader), sizeof(g_PSCopyShader), sizeof(g_PSFurShader), sizeof(g_PSPatternShader));
+    logf(L"[d3d] Shader 字节码: VS=%zu PS=%zu PSCopy=%zu PSFur=%zu PSPattern=%zu VS3D=%zu PS3D=%zu bytes",
+         sizeof(g_VSShader), sizeof(g_PSShader), sizeof(g_PSCopyShader), sizeof(g_PSFurShader), sizeof(g_PSPatternShader),
+         sizeof(g_VS3DShader), sizeof(g_PS3DShader));
     g_d3dOk = true;
     return true;
 }
@@ -701,6 +984,7 @@ static void resizeSwap(UINT w, UINT h) {
     if (w == g_backW && h == g_backH && g_rtv != nullptr) return;
     g_context->OMSetRenderTargets(0, nullptr, nullptr);
     if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
+    releaseDepth3D();
     g_context->Flush();
     HRESULT hr = g_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
     if (FAILED(hr)) {
@@ -797,10 +1081,10 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试 (v3.0) ===");
-    logf(L"[config] 模式=市面主流压力测试组合 (FurMark式烤机 + 3DMark式循环稳定性 + OCCT式自适变载 + 显存校验) 任务数=%d 预计=49.0s 输出=%ux%u 同步=Present(0,0)",
+    logLine(L"=== 开始 GPU 压力测试 (v3.1) ===");
+    logf(L"[config] 模式=市面主流压力测试组合 (真3D场景 + FurMark式烤机 + 3DMark式循环稳定性 + OCCT式自适变载 + 显存校验) 任务数=%d 预计=61.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, g_backW, g_backH);
-    logLine(L"[task] 计划: 1 呈现检查(2s) → 2 甜甜圈/FurMark式(10s) → 3 循环稳定/3DMark式(4轮×3s，≥97%通过) → 4 自适变载/OCCT式(8s) → 5 显存校验(4s) → 6 缩放切换(3s) → 7 持续烤机(10s)");
+    logLine(L"[task] 计划: 1 呈现检查(2s) → 2 3D场景(真3D网格 64实例，12s) → 3 循环稳定(3D场景 4轮×3s，≥97%通过，12s) → 4 自适变载(OCCT式，8s) → 5 显存校验(4s) → 6 缩放切换(3s) → 7 甜甜圈(FurMark式，10s) → 8 持续烤机(10s)");
     logLine(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（120s 总时长保护）");
     flushLogFile();
     beginTask(0);
@@ -1045,9 +1329,102 @@ static int verifyVramStaging() {
     return (int)mismatches;
 }
 
+static void update3DScene(double now) {
+    if (!g_3dReady || !g_context || !g_inst3d || !g_cb3d) return;
+    float t = (float)(now - g_testStart);
+    float aspect = (float)g_backW / (float)std::max<UINT>(1, g_backH);
+    float camA = 0.22f * sinf(t * 0.22f);
+    float ex = sinf(camA) * 10.8f;
+    float ey = 2.8f + 0.7f * sinf(t * 0.35f);
+    float ez = cosf(camA) * 10.8f;
+    Mat4 view = matLookAtLH(ex, ey, ez, 0.0f, 0.0f, 0.0f);
+    Mat4 proj = matPerspectiveLH(0.8726646f, aspect, 0.1f, 80.0f);
+    Mat4 vp = matMul(view, proj);
+
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(g_context->Map(g_inst3d, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        I3D* inst = (I3D*)mapped.pData;
+        static const float pal[8][3] = {
+            {0.20f, 0.78f, 1.00f}, {1.00f, 0.38f, 0.72f},
+            {1.00f, 0.62f, 0.22f}, {0.40f, 0.95f, 0.55f},
+            {0.72f, 0.48f, 1.00f}, {0.20f, 0.95f, 0.88f},
+            {1.00f, 0.82f, 0.30f}, {1.00f, 0.45f, 0.38f},
+        };
+        for (UINT i = 0; i < k3dInstances; ++i) {
+            int layer = (int)(i / 16u);
+            int slot = (int)(i % 16u);
+            float dir = (layer & 1) ? -1.0f : 1.0f;
+            float angle = (float)slot * (6.2831853f / 16.0f) + t * (0.30f + 0.07f * layer) * dir + layer * 0.65f;
+            float radius = 2.15f + layer * 1.15f;
+            float px = cosf(angle) * radius;
+            float pz = sinf(angle) * radius;
+            float py = sinf(angle * 1.6f + layer * 1.2f) * 1.05f + (layer - 1.5f) * 1.15f;
+            float scale = 0.52f + 0.08f * (layer & 1) + 0.05f * sinf(t * 1.8f + i * 0.71f);
+            Mat4 w = matMul(matMul(matMul(matScale(scale), matRotX(t * 0.85f + i * 0.37f)),
+                                    matRotY(t * 1.15f + i * 0.53f)),
+                            matTranslation(px, py, pz));
+            memcpy(inst[i].m, w.m, sizeof(w.m));
+            const float* c = pal[(layer * 2 + (slot & 1)) & 7];
+            inst[i].r = c[0]; inst[i].g = c[1]; inst[i].b = c[2]; inst[i].a = 1.0f;
+        }
+        g_context->Unmap(g_inst3d, 0);
+    }
+
+    if (SUCCEEDED(g_context->Map(g_cb3d, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        Scene3DCB cb = {};
+        memcpy(cb.viewProj, vp.m, sizeof(vp.m));
+        cb.camPos[0] = ex; cb.camPos[1] = ey; cb.camPos[2] = ez; cb.camPos[3] = 1.0f;
+        float lx = 0.45f, ly = 0.80f, lz = 0.40f;
+        float ll = sqrtf(lx * lx + ly * ly + lz * lz);
+        cb.lightDir[0] = lx / ll; cb.lightDir[1] = ly / ll; cb.lightDir[2] = lz / ll; cb.lightDir[3] = 0.0f;
+        cb.params[0] = t; cb.params[1] = aspect; cb.params[2] = 1.0f; cb.params[3] = 0.0f;
+        memcpy(mapped.pData, &cb, sizeof(cb));
+        g_context->Unmap(g_cb3d, 0);
+    }
+}
+
+static HRESULT render3DScene(double now) {
+    update3DScene(now);
+    const float bg[4] = {0.015f, 0.022f, 0.038f, 1.0f};
+    D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)g_backW, (float)g_backH, 0.0f, 1.0f};
+    g_context->RSSetViewports(1, &vp);
+    g_context->OMSetRenderTargets(1, &g_rtv, g_dsv3d);
+    g_context->ClearRenderTargetView(g_rtv, bg);
+    g_context->ClearDepthStencilView(g_dsv3d, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+    g_context->IASetInputLayout(g_il3d);
+    g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    UINT strides[2] = {sizeof(V3D), sizeof(I3D)};
+    UINT offsets[2] = {0, 0};
+    ID3D11Buffer* vbs[2] = {g_vb3d, g_inst3d};
+    g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+    g_context->IASetIndexBuffer(g_ib3d, DXGI_FORMAT_R32_UINT, 0);
+    g_context->VSSetShader(g_vs3d, nullptr, 0);
+    g_context->PSSetShader(g_ps3d, nullptr, 0);
+    g_context->VSSetConstantBuffers(1, 1, &g_cb3d);
+    g_context->PSSetConstantBuffers(1, 1, &g_cb3d);
+    g_context->RSSetState(g_rs3d);
+    if (g_fractalFirst) logLine(L"[stage] 首帧: 提交 3D 场景 DrawIndexedInstanced(64 实例 × 9216 三角形)…");
+    g_context->DrawIndexedInstanced(g_indexCount3d, k3dInstances, 0, 0, 0);
+    if (g_fractalFirst) logLine(L"[stage] 首帧: 3D 场景 Draw 已提交，调用 Present(0,0)…");
+    HRESULT hr = g_swap->Present(0, 0);
+    // Leave 2D fullscreen tasks with a clean input-assembler / rasterizer state.
+    g_context->IASetInputLayout(nullptr);
+    ID3D11Buffer* nbuf = nullptr;
+    UINT z = 0;
+    g_context->IASetVertexBuffers(0, 1, &nbuf, &z, &z);
+    g_context->IASetVertexBuffers(1, 1, &nbuf, &z, &z);
+    g_context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
+    g_context->VSSetConstantBuffers(1, 1, &nbuf);
+    g_context->PSSetConstantBuffers(1, 1, &nbuf);
+    g_context->RSSetState(nullptr);
+    return hr;
+}
+
 static void renderFrame() {
     if (!g_d3dOk || !g_running || !g_device || !g_context || !g_swap || !g_rtv ||
         !g_offRtv || !g_offSrv || !g_psCopy || !g_samp || !g_psFur || !g_psPattern) return;
+    if (!g_3dReady || !g_vs3d || !g_ps3d || !g_il3d || !g_vb3d || !g_ib3d || !g_inst3d ||
+        !g_cb3d || !g_dsv3d || !g_rs3d) return;
     if (g_renderW == 0 || g_renderH == 0) return;
     if (!g_taskActive || g_taskIndex < 0 || g_taskIndex >= kTestTaskCount) return;
 
@@ -1117,6 +1494,8 @@ static void renderFrame() {
         g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_context->ClearRenderTargetView(g_rtv, clearColor);
         hr = g_swap->Present(0, 0);
+    } else if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS) {
+        hr = render3DScene(now);
     } else if (g_curKind == TK_VRAM) {
         if (g_vramReady && g_vramTex && g_vramRtv && g_vramSrv && g_vramStaging) {
             double elapsedTask = now - g_taskStartT;
@@ -1817,7 +2196,7 @@ static void paintTaskStrip(HDC dc) {
         swprintf_s(meta, L"已中止 · 完成 %d / %d", done, kTestTaskCount);
         metaColor = C_AMBER;
     } else {
-        swprintf_s(meta, L"共 %d 项 · 约 49 秒", kTestTaskCount);
+        swprintf_s(meta, L"共 %d 项 · 约 61 秒", kTestTaskCount);
     }
     RECT metaR = {titleR.right, sr.top, sr.right - S(2), sr.top + S(20)};
     drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -1998,7 +2377,9 @@ static void paintMain(HDC target, int w, int h) {
                   g_canvasCard.right - S(16), g_canvasCard.top + S(38)};
     wchar_t info[128];
     if (g_d3dOk) {
-        if (g_running && (g_curKind == TK_FUR || g_curKind == TK_SUSTAINED)) {
+        if (g_running && (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS)) {
+            swprintf_s(info, L"3D 场景 %u 实例 · 输出 %ux%u", k3dInstances, g_backW, g_backH);
+        } else if (g_running && (g_curKind == TK_FUR || g_curKind == TK_SUSTAINED)) {
             swprintf_s(info, L"毛绒圆环 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
         } else if (g_running && g_curKind == TK_VRAM) {
             swprintf_s(info, L"显存校验 1024×1024 · 输出 %ux%u", g_backW, g_backH);
@@ -2163,8 +2544,10 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
             drawTextIn(dc, L"压力测试未通过/中止", t1, C_AMBER, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
+            wchar_t subText[128];
             drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            drawTextIn(dc, L"点击「开始测试」运行 7 项 GPU 压力任务，约 49 秒后自动停止", t2, C_MUTED, g_fontSmall,
+            swprintf_s(subText, L"点击「开始测试」运行 %d 项 GPU 压力任务（含真 3D），约 61 秒后自动停止", kTestTaskCount);
+            drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
@@ -2173,7 +2556,7 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
     if (h > S(220)) {
         RECT footL = {rc.left + S(18), rc.bottom - S(30), rc.left + S(280), rc.bottom - S(12)};
         wchar_t leftText[96];
-        swprintf_s(leftText, L"压力测试 7 项 · 约 49 秒 · 渲染上限 %ux%u", kMaxRenderW, kMaxRenderH);
+        swprintf_s(leftText, L"压力测试 %d 项 · 约 61 秒 · 渲染上限 %ux%u", kTestTaskCount, kMaxRenderW, kMaxRenderH);
         drawTextIn(dc, leftText, footL, C_DIM, g_fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         RECT footR = {rc.right - S(240), rc.bottom - S(30), rc.right - S(18), rc.bottom - S(12)};
         drawTextIn(dc, L"D3D11 · BGRA8 · PRESENT(0,0)", footR, C_DIM, g_fontMono,
@@ -2583,7 +2966,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v3.0",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v3.1",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -2609,7 +2992,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v3.0 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v3.1 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

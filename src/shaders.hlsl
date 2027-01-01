@@ -158,3 +158,71 @@ float4 PSPattern(VSOut i, float4 sp : SV_POSITION) : SV_TARGET
     uint v2 = ((x * 3u + y * 11u) ^ (s * 31u)) & 255u;
     return float4(float(v0) / 255.0, float(v1) / 255.0, float(v2) / 255.0, 1.0);
 }
+
+// ---------------------------------------------------------------------------
+// Real 3D geometry rendering (v3.1): instanced torus mesh with depth buffer
+// and per-instance transforms / colors. Used by the "3D 场景" and "循环稳定"
+// tasks so the stress suite includes true vertex/index/instance/depth 3D work.
+// ---------------------------------------------------------------------------
+cbuffer Scene3D : register(b1)
+{
+    row_major float4x4 g_viewProj;
+    float4 g_camPos;
+    float4 g_lightDir;
+    float4 g_sceneParams; // x=time, y=aspect, z=light power, w=unused
+};
+
+struct VS3DIn
+{
+    float3 pos : POSITION;
+    float3 normal : NORMAL;
+    float2 uv : TEXCOORD0;
+};
+
+struct VS3DInst
+{
+    float4 w0 : INSTANCE0;
+    float4 w1 : INSTANCE1;
+    float4 w2 : INSTANCE2;
+    float4 w3 : INSTANCE3;
+    float4 color : INSTANCE4;
+};
+
+struct PS3DIn
+{
+    float4 pos : SV_POSITION;
+    float3 worldPos : TEXCOORD0;
+    float3 normal : TEXCOORD1;
+    float2 uv : TEXCOORD2;
+    float4 color : COLOR0;
+};
+
+PS3DIn VS3D(VS3DIn v, VS3DInst inst)
+{
+    PS3DIn o;
+    float4x4 w = float4x4(inst.w0, inst.w1, inst.w2, inst.w3);
+    float4 wp = mul(float4(v.pos, 1.0), w);
+    o.worldPos = wp.xyz;
+    o.normal = normalize(mul(float4(v.normal, 0.0), w).xyz);
+    o.pos = mul(float4(wp.xyz, 1.0), g_viewProj);
+    o.uv = v.uv;
+    o.color = inst.color;
+    return o;
+}
+
+float4 PS3D(PS3DIn i) : SV_TARGET
+{
+    float3 n = normalize(i.normal);
+    float3 l = normalize(g_lightDir.xyz);
+    float3 vdir = normalize(g_camPos.xyz - i.worldPos);
+    float diff = saturate(dot(n, l));
+    float3 h = normalize(l + vdir);
+    float spec = pow(saturate(dot(n, h)), 48.0);
+    float rim = pow(1.0 - saturate(dot(n, vdir)), 2.2);
+    float stripes = 0.72 + 0.28 * sin(i.uv.x * 180.0 + g_sceneParams.x * 2.0) * sin(i.uv.y * 60.0);
+    float3 base = i.color.rgb * stripes;
+    float3 col = base * (0.16 + 0.84 * diff);
+    col += float3(1.0, 0.93, 0.82) * spec * 0.85;
+    col += i.color.rgb * rim * 0.55;
+    return float4(pow(saturate(col), 0.9), 1.0);
+}

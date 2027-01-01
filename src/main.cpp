@@ -1028,7 +1028,7 @@ static void paintLogCard(HDC dc) {
                 RECT mr = {0, 0, textW, 0};
                 DrawTextW(dc, ln.c_str(), (int)ln.size(), &mr,
                           DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
-                int lh = std::max(mr.bottom, S(16)) + S(4);
+                int lh = std::max((int)mr.bottom, S(16)) + S(4);
                 lines.push_back({contentH, lh, logLineColor(ln), std::move(ln)});
                 contentH += lh;
             }

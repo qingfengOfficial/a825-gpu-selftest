@@ -51,21 +51,26 @@ static const wchar_t* kRenderClass = L"A825RenderChild";
 // stacked cards. Colour does work: orange is the single primary action / brand signal, blue
 // is live measurement, green/red/amber are pass/fail/warn only. Surfaces use one hairline
 // elevation; only the stage viewport and controls are rounded.
-static const COLORREF C_BG = RGB(10, 14, 12);
-static const COLORREF C_CARD = RGB(18, 25, 21);
-static const COLORREF C_CARD_BORDER = RGB(40, 53, 45);
-static const COLORREF C_RAIL = RGB(13, 20, 16);
+static const COLORREF C_BG = RGB(8, 13, 10);
+static const COLORREF C_PANEL = RGB(14, 23, 19);
+static const COLORREF C_PANEL_EDGE = RGB(31, 49, 40);
+static const COLORREF C_INSET = RGB(10, 18, 14);
+static const COLORREF C_INSET_EDGE = RGB(25, 42, 33);
+static const COLORREF C_CHIP = RGB(18, 31, 24);
+static const COLORREF C_CHIP_EDGE = RGB(35, 55, 43);
+static const COLORREF C_CARD = RGB(14, 23, 19);
+static const COLORREF C_CARD_BORDER = RGB(25, 42, 33);
+static const COLORREF C_RAIL = RGB(14, 23, 19);
 static const COLORREF C_STAGE = RGB(5, 8, 6);
-static const COLORREF C_LINE_STRONG = RGB(38, 54, 44);
-static const COLORREF C_MATRIX_LINE = RGB(24, 36, 29);
-static const COLORREF C_TILE = RGB(13, 19, 16);
-static const COLORREF C_TILE_BORDER = RGB(33, 46, 38);
-static const COLORREF C_INSET = RGB(8, 12, 10);
+static const COLORREF C_LINE_STRONG = RGB(42, 64, 51);
+static const COLORREF C_MATRIX_LINE = RGB(28, 43, 35);
+static const COLORREF C_TILE = RGB(18, 31, 24);
+static const COLORREF C_TILE_BORDER = RGB(35, 55, 43);
 static const COLORREF C_TEXT = RGB(238, 244, 238);
 static const COLORREF C_TEXT2 = RGB(214, 227, 217);
-static const COLORREF C_MUTED = RGB(156, 172, 160);
-static const COLORREF C_DIM = RGB(122, 140, 128);
-static const COLORREF C_FAINT = RGB(92, 113, 99);
+static const COLORREF C_MUTED = RGB(159, 178, 165);
+static const COLORREF C_DIM = RGB(127, 148, 134);
+static const COLORREF C_FAINT = RGB(98, 120, 106);
 static const COLORREF C_ACCENT = RGB(255, 138, 61);
 static const COLORREF C_ACCENT_HOT = RGB(255, 162, 98);
 static const COLORREF C_ACCENT_PRESS = RGB(224, 108, 38);
@@ -80,7 +85,7 @@ static const COLORREF C_LOG_STAT = RGB(124, 199, 255);
 static const COLORREF C_LOG_STAGE = RGB(214, 182, 246);
 static const COLORREF C_LOG_OK = RGB(126, 224, 165);
 static const COLORREF C_LOG_WARN = RGB(241, 184, 75);
-static const COLORREF C_HAIRLINE = RGB(28, 41, 33);
+static const COLORREF C_HAIRLINE = RGB(28, 43, 35);
 
 static ULONG_PTR g_gdiplusToken = 0;
 
@@ -223,10 +228,12 @@ static HFONT g_fontMicroMono = nullptr;  // v4.10: task index, duration, phase s
 static HCURSOR g_cursorHand = nullptr;
 static float g_scale = 1.0f;
 
-static RECT g_canvasCard = {};       // left pane content bounds (stage header + viewport + task matrix)
+static RECT g_headerRect = {};       // v4.11 floating rounded header card
+static RECT g_canvasCard = {};       // v4.11 left stage card bounds (header + rounded viewport)
+static RECT g_stageCardRect = {};    // v4.11 rounded stage panel
 static RECT g_renderRect = {};
 static RECT g_stageFrameRect = {};   // 1px inset frame around the D3D child viewport
-static RECT g_railRect = {};         // full-bleed right telemetry rail
+static RECT g_railRect = {};         // v4.11 rounded right telemetry rail card
 static RECT g_taskStripRect = {};
 static RECT g_statsCard = {};
 static RECT g_rectStart = {};
@@ -1748,7 +1755,7 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.10) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.11) ===");
     logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -3042,8 +3049,8 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         if (quiet || id == BTN_STOP) {
             // Idle stop (and disabled secondary controls) recede into the rail instead of
             // leaving an empty box behind.
-            fill = C_RAIL;
-            border = RGB(26, 38, 32);
+            fill = C_INSET;
+            border = C_INSET_EDGE;
             fg = C_FAINT;
         } else {
             fill = RGB(18, 27, 22);
@@ -3069,8 +3076,9 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         fg = g_running ? mixColor(RGB(255, 177, 169), RGB(255, 210, 205), p * 0.6f)
                        : mixColor(C_FAINT, C_TEXT2, std::max(h, p));
     } else if (quiet) {
-        fill = mixColor(mixColor(RGB(17, 26, 21), RGB(24, 36, 29), h), RGB(12, 19, 15), p);
-        border = mixColor(mixColor(RGB(33, 49, 40), RGB(76, 100, 84), h), C_CARD_BORDER, p);
+        // v4.11: quiet controls match the rounded inset card (#111d17 / #22352b).
+        fill = mixColor(mixColor(RGB(17, 29, 23), RGB(25, 39, 31), h), RGB(11, 20, 15), p);
+        border = mixColor(mixColor(RGB(34, 53, 43), RGB(76, 100, 84), h), C_INSET_EDGE, p);
         fg = mixColor(RGB(185, 203, 191), C_TEXT, std::max(h, p));
     } else {
         fill = mixColor(mixColor(C_TILE, RGB(23, 34, 27), h), RGB(16, 24, 20), p);
@@ -3086,7 +3094,7 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         border = mixColor(border, RGB(52, 126, 80), copyMix * 0.85f);
         fg = mixColor(fg, C_GREEN, copyMix * 0.92f);
     }
-    int corner = S(primary ? kBorderCornerPx : 8);
+    int corner = S(primary ? (g_denseLayout ? 13 : 15) : (g_denseLayout ? 11 : 12));
     fillRound(dc, r, corner, fill, border);
 
     // Center icon + label together; the pair settles down 1px while pressed (pointer-down feedback).
@@ -3223,15 +3231,17 @@ static COLORREF statusColor() {
 struct StatsGeom {
     int headerTop;
     int headerBot;
+    RECT readoutCard;   // v4.11 rounded inset card holding the four readout rows
+    int roPadX;
     int tableTop;
     int tableBottom;
     int labelW;
     int unitColW;
     RECT label[4];
-    RECT value[4];      // full right region (number + fixed unit column) for clearing/redraw
+    RECT value[4];      // number + fixed unit column, interior to readoutCard
     RECT row[4];
-    int ruleY[4];       // table top rule + separators before rows 1..3
-    RECT chartBlock;    // entire chart section including top hairline
+    int ruleY[4];       // subtle separator lines between rows (rows 1..3)
+    RECT chartBlock;    // v4.11 rounded inset chart card
     RECT chartTitle;
     RECT chartMeta;
     RECT chartPlot;
@@ -3350,32 +3360,46 @@ static StatsGeom computeStatsGeom() {
     int headerH = S(dense ? 18 : 20);
     sg.headerTop = top;
     sg.headerBot = top + headerH;
-    sg.tableTop = sg.headerBot + S(2);
-    sg.labelW = S(dense ? 76 : 86);
-    sg.unitColW = S(dense ? 38 : 42);
+    int gapHeader = S(dense ? 6 : 8);
+    int roPadX = S(dense ? 10 : 12);
+    int roPadY = S(dense ? 4 : 5);
     int fpsH = S(dense ? 30 : 34);
-    int secH = S(dense ? 21 : 23);
+    int secH = S(dense ? 21 : 22);
+    int rowsH = fpsH + secH * 3;
+    int roTop = sg.headerBot + gapHeader;
+    int roBottom = roTop + rowsH + roPadY * 2 + S(2);
+    sg.readoutCard = {left, roTop, right, roBottom};
+    sg.roPadX = roPadX;
+    sg.tableTop = roTop;
+    sg.tableBottom = roBottom;
+    sg.labelW = S(dense ? 72 : 82);
+    sg.unitColW = S(dense ? 36 : 40);
+    int il = left + S(1) + roPadX;
+    int ir = right - S(1) - roPadX;
+    int y = roTop + S(1) + roPadY;
     int heights[4] = {fpsH, secH, secH, secH};
-    int y = sg.tableTop;
     for (int i = 0; i < 4; ++i) {
-        sg.row[i] = {left, y, right, y + heights[i]};
-        sg.label[i] = {left, y, left + sg.labelW, y + heights[i]};
-        sg.value[i] = {left + sg.labelW, y, right, y + heights[i]};
+        sg.row[i] = {il, y, ir, y + heights[i]};
+        sg.label[i] = {il, y, il + sg.labelW, y + heights[i]};
+        sg.value[i] = {il + sg.labelW, y, ir, y + heights[i]};
         sg.ruleY[i] = y;
         y += heights[i];
     }
-    sg.tableBottom = y;
-    sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(200);
+    sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(220);
     if (sg.rich) {
-        sg.chartBlock = {left, sg.tableBottom + S(6), right, g_statsCard.bottom};
-        int titleTop = sg.chartBlock.top + S(6);
-        sg.chartTitle = {left, titleTop, left + S(88), titleTop + S(18)};
-        sg.chartMeta = {sg.chartTitle.right, titleTop, right, titleTop + S(18)};
-        int plotTop = sg.chartTitle.bottom + S(6);
-        int plotBottom = g_statsCard.bottom - S(16);
+        sg.chartBlock = {left, roBottom + S(dense ? 8 : 10), right, g_statsCard.bottom};
+        int cPadX = S(dense ? 10 : 12);
+        int cPadTop = S(dense ? 7 : 8);
+        int cPadBot = S(dense ? 7 : 8);
+        int titleTop = sg.chartBlock.top + S(1) + cPadTop;
+        sg.chartTitle = {left + S(1) + cPadX, titleTop,
+                         left + S(1) + cPadX + S(88), titleTop + S(18)};
+        sg.chartMeta = {sg.chartTitle.right, titleTop, right - S(1) - cPadX, titleTop + S(18)};
+        int plotTop = sg.chartTitle.bottom + S(dense ? 5 : 6);
+        int plotBottom = sg.chartBlock.bottom - S(1) - cPadBot - S(12) - S(1);
         if (plotBottom < plotTop + S(18)) plotBottom = plotTop + S(18);
-        sg.chartPlot = {left + S(30), plotTop, right, plotBottom};
-        sg.chartFoot = {sg.chartPlot.left, plotBottom + S(1), right, g_statsCard.bottom - S(2)};
+        sg.chartPlot = {sg.chartTitle.left + S(30), plotTop, right - S(1) - cPadX, plotBottom};
+        sg.chartFoot = {sg.chartPlot.left, plotBottom + S(1), sg.chartPlot.right, plotBottom + S(13)};
     }
     return sg;
 }
@@ -3442,9 +3466,8 @@ static void drawStatValue(HDC dc, int idx, const wchar_t* text, const RECT& vr, 
 
 static void paintStatsChart(HDC dc, const StatsGeom& sg) {
     if (!sg.rich) return;
-    int lw = std::max(1, S(1));
-    fillHairline(dc, sg.chartBlock.left, sg.chartBlock.top,
-                 sg.chartBlock.right, sg.chartBlock.top + lw, C_HAIRLINE);
+    // v4.11: the chart lives in its own rounded inset card instead of a hairline-ruled block.
+    fillRound(dc, sg.chartBlock, S(g_denseLayout ? 12 : 14), C_INSET, C_INSET_EDGE);
     drawTextIn(dc, L"帧率记录", sg.chartTitle, C_MUTED, g_fontStatLabel,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (g_fpsHistCount >= 2) {
@@ -3494,11 +3517,14 @@ static void paintStatsCard(HDC dc) {
     drawTextIn(dc, mark, markR, markColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     int dotCx = right - (int)ms.cx - S(8) - S(3);
     int dotCy = (sg.headerTop + sg.headerBot) / 2;
-    drawSignalDot(dc, dotCx, dotCy, markColor == C_MUTED ? C_DIM : markColor, C_RAIL);
+    drawSignalDot(dc, dotCx, dotCy, markColor == C_MUTED ? C_DIM : markColor, C_PANEL);
 
-    // Horizontal rules: one above the table and one before each secondary row.
-    for (int i = 0; i < 4; ++i) {
-        fillHairline(dc, left, sg.ruleY[i], right, sg.ruleY[i] + lw, C_HAIRLINE);
+    // v4.11: readout sits in a rounded inset card with very quiet inset row separators.
+    fillRound(dc, sg.readoutCard, S(g_denseLayout ? 12 : 14), C_INSET, C_INSET_EDGE);
+    int sepL = sg.row[0].left;
+    int sepR = sg.row[0].right;
+    for (int i = 1; i < 4; ++i) {
+        fillHairline(dc, sepL, sg.ruleY[i], sepR, sg.ruleY[i] + lw, mixColor(C_INSET, C_TEXT, 0.06f));
     }
 
     const wchar_t* labels[4] = {L"帧率", L"平均帧耗时", L"最慢帧", L"渲染帧数"};
@@ -3532,7 +3558,7 @@ static void paintLiveStats() {
     swprintf_s(b2, L"%.2f", g_statAvgMs);
     swprintf_s(b3, L"%.2f", g_statMaxMs);
     swprintf_s(b4, L"%llu", (unsigned long long)g_statFrames);
-    HBRUSH bg = CreateSolidBrush(C_RAIL);
+    HBRUSH bg = CreateSolidBrush(C_INSET);
     StatsGeom sg = computeStatsGeom();
     const wchar_t* vals[4] = {b1, b2, b3, b4};
     for (int i = 0; i < 4; ++i) {
@@ -3540,12 +3566,25 @@ static void paintLiveStats() {
         FillRect(dc, &vr, bg);
         drawStatValue(dc, i, vals[i], vr, sg.unitColW);
     }
+    DeleteObject(bg);
+    // Clearing the value+unit cells also cleared the inset row separators across the value
+    // column; repaint those quiet rules so live updates keep the rounded readout intact.
+    {
+        int lw = std::max(1, S(1));
+        for (int i = 1; i < 4; ++i) {
+            fillHairline(dc, sg.row[0].left, sg.ruleY[i], sg.row[0].right, sg.ruleY[i] + lw,
+                         mixColor(C_INSET, C_TEXT, 0.06f));
+        }
+    }
     if (sg.rich) {
+        // Clear to the panel colour first, then repaint the rounded chart card so its
+        // corners stay antialiased over the rail surface instead of leaving a square patch.
+        HBRUSH panelBg = CreateSolidBrush(C_PANEL);
         RECT cr = sg.chartBlock;
-        FillRect(dc, &cr, bg);
+        FillRect(dc, &cr, panelBg);
+        DeleteObject(panelBg);
         paintStatsChart(dc, sg);
     }
-    DeleteObject(bg);
     ReleaseDC(g_main, dc);
 }
 
@@ -3562,15 +3601,15 @@ static COLORREF logLineColor(const std::wstring& s) {
 }
 
 static void paintLogCard(HDC dc) {
-    // v4.8: the log lives flush in the telemetry rail (no nested card). It reads as an
-    // embedded console strip: title row + quiet meta, then monospaced output directly on
-    // the rail surface, separated from the status row by a single hairline.
-    int titleTop = g_logCard.top + S(g_denseLayout ? 5 : 6);
+    // v4.11: the log console is a rounded inset card inside the rail card (soft shell pass).
+    fillRound(dc, g_logCard, S(g_denseLayout ? 13 : 15), C_INSET, C_INSET_EDGE);
+    int padX = S(g_denseLayout ? 11 : 13);
+    int titleTop = g_logCard.top + S(g_denseLayout ? 8 : 10);
     int titleBot = titleTop + S(18);
-    RECT titleR = {g_logCard.left, titleTop, g_logCard.left + S(96), titleBot};
+    RECT titleR = {g_logCard.left + padX, titleTop, g_logCard.left + padX + S(96), titleBot};
     drawTextIn(dc, L"运行日志", titleR, RGB(201, 217, 206), g_fontCardTitle,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    RECT metaR = {titleR.right + S(8), titleTop, g_logCard.right, titleBot};
+    RECT metaR = {titleR.right + S(8), titleTop, g_logCard.right - S(g_denseLayout ? 10 : 12), titleBot};
     bool pausedFollow = !g_allLog.empty() && !g_logFollow;
     // v4.3：运行期主界面按任务边界刷新，日志区标明刷新时机，避免误以为界面卡死。
     std::wstring logMeta;
@@ -3707,9 +3746,15 @@ static void paintTaskStrip(HDC dc) {
     if (sw < S(160) || sh < S(40)) return;
 
     bool dense = g_denseLayout;
-    int headTop = sr.top + S(dense ? 6 : 8);
+    // v4.11: the whole task sequence sits in a rounded card; each phase is a rounded inset
+    // lane, and each task is a rounded two-line step chip instead of a square grid cell.
+    fillRound(dc, sr, S(dense ? 17 : 20), C_PANEL, C_PANEL_EDGE);
+    int padX = S(dense ? 10 : 14);
+    int padTop = S(dense ? 8 : 12);
+    int padBot = S(dense ? 8 : 12);
     int headH = S(dense ? 20 : 22);
-    RECT titleR = {sr.left, headTop, sr.left + S(84), headTop + headH};
+    int headTop = sr.top + padTop;
+    RECT titleR = {sr.left + padX + S(2), headTop, sr.left + padX + S(88), headTop + headH};
     drawTextIn(dc, L"任务序列", titleR, C_TEXT2, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     int done = 0, total = 0;
@@ -3738,98 +3783,56 @@ static void paintTaskStrip(HDC dc) {
     } else {
         swprintf_s(meta, L"共 %d 项 · 约 %d 秒", kTestTaskCount, totalTaskSeconds());
     }
-    RECT metaR = {titleR.right, headTop, sr.right, headTop + headH};
+    RECT metaR = {titleR.right, headTop, sr.right - padX - S(2), headTop + headH};
     drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-    // v4.10: the task sequence becomes a three-lane test program instead of a uniform
-    // 5 x 3 grid. The fixed 01..15 order is grouped into 基础(01-03) / 压力(04-09) /
-    // 场景(10-15). Each task is a two-line step cell: line 1 = index + name + state glyph,
-    // line 2 = explicit state word + planned seconds. Only lane rules + one gutter rule
-    // remain; state is carried by tint + left bar + glyph + word so it never relies on colour.
+    // Three semantic phase lanes: 基础 01-03 / 压力 04-09 / 场景 10-15. Each lane is a
+    // rounded inset strip; gutter = accent tick + phase name + total seconds.
     struct PhaseDef { const wchar_t* name; int first; int count; };
     static const PhaseDef phases[3] = {
         {L"基础", 0, 3},
         {L"压力", 3, 6},
         {L"场景", 9, 6},
     };
-    int lanesTop = headTop + headH + S(dense ? 4 : 5);
-    int lanesBottom = sr.bottom;
-    if (lanesBottom - lanesTop < S(60)) return;
-    int lw = std::max(1, S(1));
-    int outerL = sr.left;
-    int outerR = sr.left + sw;
-    int innerTop = lanesTop + lw;
-    int innerBottom = lanesBottom - lw;
-    int usable = innerBottom - innerTop - lw * 2;
-    if (usable < S(45)) return;
-    int gutterW = S(dense ? 46 : 56);
-    int gutterR = outerL + gutterW;
-    int areaL = gutterR + S(dense ? 5 : 6);
-    int areaR = outerR - lw - S(dense ? 3 : 4);
-    if (areaR - areaL < S(120)) return;
-    int gapX = S(2);
-    int padL = S(dense ? 8 : 10);
-    int padR = S(dense ? 7 : 9);
-    int accW = S(2);
+    int lanesTop = headTop + headH + S(dense ? 5 : 8);
+    int lanesBottom = sr.bottom - padBot;
+    int laneGap = S(dense ? 4 : 6);
+    if (lanesBottom - lanesTop < S(96)) return;
+    int laneH = (lanesBottom - lanesTop - laneGap * 2) / 3;
+    if (laneH < S(30)) return;
+    int outerL = sr.left + padX;
+    int outerR = sr.right - padX;
+    int gutterW = S(dense ? 58 : 66);
+    int taskAreaL = outerL + gutterW;
+    int taskAreaR = outerR - S(dense ? 5 : 6);
+    int gapX = S(dense ? 4 : 6);
+    int padL = S(dense ? 10 : 11);
+    int padR = S(dense ? 8 : 9);
+    int cellInsetY = S(dense ? 2 : 3);
+    if (taskAreaR - taskAreaL < S(120)) return;
 
     struct CellGeom { int first; int count; int laneTop; int laneBot; int cellW; };
     CellGeom geo[3];
     for (int p = 0; p < 3; ++p) {
-        int laneTop = innerTop + (p * usable) / 3 + p * lw;
-        int laneBot = innerTop + ((p + 1) * usable) / 3 + p * lw;
+        int laneTop = lanesTop + p * (laneH + laneGap);
+        int laneBot = laneTop + laneH;
         int count = phases[p].count;
-        int cellW = (areaR - areaL - gapX * (count - 1)) / count;
+        int cellW = (taskAreaR - taskAreaL - gapX * (count - 1)) / count;
         geo[p] = {phases[p].first, count, laneTop, laneBot, cellW};
     }
 
-    // Cell state tints + left status bars first (inset from lane rules so hairlines stay crisp).
     for (int p = 0; p < 3; ++p) {
         const CellGeom& g = geo[p];
-        for (int c = 0; c < g.count; ++c) {
-            int i = g.first + c;
-            const TaskResultInfo& res = g_taskResults[i];
-            bool active = g_running && g_taskIndex == i;
-            bool passed = res.touched && res.passed;
-            bool failed = res.touched && !res.passed;
-            if (!active && !passed && !failed) continue;
-            int x = areaL + c * (g.cellW + gapX);
-            RECT cr = {x, g.laneTop + S(1), x + g.cellW, g.laneBot - S(1)};
-            COLORREF bg = C_BG;
-            COLORREF bar = C_BG;
-            if (active) {
-                bg = mixColor(C_BG, C_BLUE, 0.115f);
-                bar = C_BLUE;
-            } else if (passed) {
-                bg = mixColor(C_BG, C_GREEN, 0.055f);
-                bar = mixColor(C_BG, C_GREEN, 0.55f);
-            } else {
-                bg = mixColor(C_BG, C_RED, 0.075f);
-                bar = C_RED;
-            }
-            HBRUSH br = CreateSolidBrush(bg);
-            FillRect(dc, &cr, br);
-            DeleteObject(br);
-            RECT barR = {cr.left, cr.top, cr.left + accW, cr.bottom};
-            HBRUSH bb = CreateSolidBrush(bar);
-            FillRect(dc, &barR, bb);
-            DeleteObject(bb);
-        }
-    }
+        RECT laneRect = {outerL, g.laneTop, outerR, g.laneBot};
+        fillRound(dc, laneRect, S(dense ? 12 : 13), C_INSET, C_INSET_EDGE);
 
-    // One outer frame, two lane rules, one vertical gutter rule: calmer than a full cell grid.
-    fillHairline(dc, outerL, lanesTop, outerR, lanesTop + lw, C_MATRIX_LINE);
-    fillHairline(dc, outerL, lanesBottom - lw, outerR, lanesBottom, C_MATRIX_LINE);
-    fillHairline(dc, outerL, lanesTop, outerL + lw, lanesBottom, C_MATRIX_LINE);
-    fillHairline(dc, outerR - lw, lanesTop, outerR, lanesBottom, C_MATRIX_LINE);
-    fillHairline(dc, gutterR, innerTop, gutterR + lw, innerBottom, C_MATRIX_LINE);
-    for (int p = 0; p < 2; ++p) {
-        int sepY = geo[p].laneBot;
-        fillHairline(dc, outerL, sepY, outerR, sepY + lw, C_MATRIX_LINE);
-    }
+        // Phase gutter: brand-orange rounded tick + phase name + total seconds.
+        int laneMidY = (g.laneTop + g.laneBot) / 2;
+        int tickX = outerL + S(dense ? 8 : 10);
+        int tickH = S(dense ? 15 : 19);
+        RECT tickR = {tickX, laneMidY - tickH / 2, tickX + S(3), laneMidY + (tickH + 1) / 2};
+        fillRound(dc, tickR, S(2), C_ACCENT, C_ACCENT);
 
-    for (int p = 0; p < 3; ++p) {
-        const CellGeom& g = geo[p];
-        // Gutter: phase label + planned seconds for that phase.
         int phaseSecs = 0;
         for (int c = 0; c < g.count; ++c)
             phaseSecs += (int)(kTestTasks[g.first + c].duration + 0.5f);
@@ -3837,15 +3840,17 @@ static void paintTaskStrip(HDC dc) {
         swprintf_s(secText, L"%ds", phaseSecs);
         int nameH = S(dense ? 15 : 17);
         int secH = S(dense ? 12 : 13);
-        int gx = outerL + S(dense ? 6 : 7);
-        int gy = g.laneTop + (g.laneBot - g.laneTop - (nameH + secH)) / 2;
-        RECT phaseR = {gx, gy, gutterR - S(2), gy + nameH};
-        drawTextIn(dc, phases[p].name, phaseR, C_MUTED, g_fontMicroUI,
+        int gutterTextX = tickX + S(dense ? 8 : 9);
+        int gy = g.laneTop + (laneH - (nameH + secH)) / 2;
+        RECT phaseR = {gutterTextX, gy, taskAreaL - S(2), gy + nameH};
+        drawTextIn(dc, phases[p].name, phaseR, C_TEXT2, g_fontMicroUI,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT secR = {gx, gy + nameH, gutterR - S(2), gy + nameH + secH};
-        drawTextIn(dc, secText, secR, C_FAINT, g_fontMicroMono,
+        RECT secR = {gutterTextX, gy + nameH, taskAreaL - S(2), gy + nameH + secH};
+        drawTextIn(dc, secText, secR, C_DIM, g_fontMicroMono,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
+        int cellTop = g.laneTop + cellInsetY;
+        int cellBottom = g.laneBot - cellInsetY;
         int line1H = S(dense ? 16 : 18);
         int line2H = S(dense ? 13 : 14);
         int lineGap = S(dense ? 1 : 2);
@@ -3853,8 +3858,8 @@ static void paintTaskStrip(HDC dc) {
 
         for (int c = 0; c < g.count; ++c) {
             int i = g.first + c;
-            int x = areaL + c * (g.cellW + gapX);
-            RECT cell = {x, g.laneTop + S(1), x + g.cellW, g.laneBot - S(1)};
+            int x = taskAreaL + c * (g.cellW + gapX);
+            RECT cell = {x, cellTop, x + g.cellW, cellBottom};
             RECT content = {cell.left + padL, cell.top, cell.right - padR, cell.bottom};
             int cy = cell.top + (cell.bottom - cell.top - textBlockH) / 2;
             RECT l1 = {content.left, cy, content.right, cy + line1H};
@@ -3864,6 +3869,35 @@ static void paintTaskStrip(HDC dc) {
             bool active = g_running && g_taskIndex == i;
             bool passed = res.touched && res.passed;
             bool failed = res.touched && !res.passed;
+
+            // Rounded step chip: pending keeps a quiet surface; active/pass/fail get a
+            // soft tinted surface, a matching border and a rounded left status pill.
+            COLORREF chipFill = C_CHIP;
+            COLORREF chipEdge = C_CHIP_EDGE;
+            COLORREF stripeCol = C_BG;
+            bool hasStripe = false;
+            if (active) {
+                chipFill = mixColor(C_INSET, C_BLUE, 0.145f);
+                chipEdge = mixColor(C_INSET, C_BLUE, 0.48f);
+                stripeCol = C_BLUE;
+                hasStripe = true;
+            } else if (passed) {
+                chipFill = mixColor(C_INSET, C_GREEN, 0.085f);
+                chipEdge = mixColor(C_INSET, C_GREEN, 0.30f);
+                stripeCol = C_GREEN;
+                hasStripe = true;
+            } else if (failed) {
+                chipFill = mixColor(C_INSET, C_RED, 0.085f);
+                chipEdge = mixColor(C_INSET, C_RED, 0.34f);
+                stripeCol = C_RED;
+                hasStripe = true;
+            }
+            fillRound(dc, cell, S(dense ? 8 : 9), chipFill, chipEdge);
+            if (hasStripe) {
+                RECT stripeR = {cell.left + S(4), cell.top + S(dense ? 6 : 7),
+                                cell.left + S(7), cell.bottom - S(dense ? 6 : 7)};
+                fillRound(dc, stripeR, S(2), stripeCol, stripeCol);
+            }
 
             const wchar_t* stateText = L"待测";
             COLORREF fg = C_MUTED, stateCol = C_FAINT, indexCol = C_FAINT, durCol = C_DIM, markCol = C_DIM;
@@ -3899,7 +3933,7 @@ static void paintTaskStrip(HDC dc) {
                 if (active) {
                     int cx = gx2 + glyphW / 2;
                     int cy2 = gy2 + glyphW / 2;
-                    COLORREF activeBg = mixColor(C_BG, C_BLUE, 0.115f);
+                    COLORREF activeBg = mixColor(C_INSET, C_BLUE, 0.145f);
                     int hr = S(5);
                     int dr = S(3);
                     HBRUSH halo = CreateSolidBrush(mixColor(activeBg, C_BLUE, 0.22f));
@@ -3978,11 +4012,13 @@ static void paintMain(HDC target, int w, int h) {
     DeleteObject(bg);
 
     bool dense = g_denseLayout;
-    int M = dense ? S(12) : S(20);
-    int headerH = dense ? S(46) : S(64);
-    int lw = std::max(1, S(1));
 
-    // ----- Header: one calm strip across the full width -----
+    // ----- v4.11 floating rounded header card (replaces full-width strip + hard rule) -----
+    const RECT& hd = g_headerRect;
+    int hdrH = hd.bottom - hd.top;
+    int hdrPadX = S(dense ? 12 : 16);
+    fillRound(dc, hd, S(dense ? 18 : 20), C_PANEL, C_PANEL_EDGE);
+
     // Adapter pill (measured first so the title never collides with it).
     std::wstring adapter = g_adapterDesc.empty() ? L"GPU 初始化中…" : g_adapterDesc;
     if (!g_initAttempted) adapter = L"GPU 初始化中…";
@@ -3991,16 +4027,17 @@ static void paintMain(HDC target, int w, int h) {
     HGDIOBJ oldF = SelectObject(dc, g_fontSmall);
     GetTextExtentPoint32W(dc, adapter.c_str(), (int)adapter.size(), &ts);
     SelectObject(dc, oldF);
-    int pillW = std::min(S(dense ? 320 : 340), std::max(S(dense ? 110 : 140), (int)ts.cx + S(dense ? 34 : 38)));
-    int pillH = S(dense ? 26 : 28);
-    int pillTop = (headerH - pillH) / 2;
-    RECT pill = {w - M - pillW, pillTop, w - M, pillTop + pillH};
+    int pillW = std::min(S(dense ? 300 : 340), std::max(S(dense ? 110 : 140), (int)ts.cx + S(dense ? 34 : 38)));
+    int pillH = S(dense ? 28 : 30);
+    int pillTop = hd.top + (hdrH - pillH) / 2;
+    int pillRight = hd.right - hdrPadX;
+    RECT pill = {pillRight - pillW, pillTop, pillRight, pillTop + pillH};
 
     // Brand mark: orange tile with a pulse trace (single signature element, no ornament).
     int logoSize = S(dense ? 26 : 30);
-    int logoTop = (headerH - logoSize) / 2;
-    RECT logo = {M, logoTop, M + logoSize, logoTop + logoSize};
-    fillRound(dc, logo, S(dense ? 8 : 9), C_ACCENT, C_ACCENT);
+    int logoTop = hd.top + (hdrH - logoSize) / 2;
+    RECT logo = {hd.left + hdrPadX, logoTop, hd.left + hdrPadX + logoSize, logoTop + logoSize};
+    fillRound(dc, logo, S(dense ? 9 : 10), C_ACCENT, C_ACCENT);
     {
         float lx = (float)logo.left + S(6);
         float rx = (float)logo.right - S(6);
@@ -4026,9 +4063,9 @@ static void paintMain(HDC target, int w, int h) {
         g.DrawLines(&pen, pts, 8);
     }
 
-    int titleLeft = M + logoSize + S(dense ? 10 : 12);
+    int titleLeft = hd.left + hdrPadX + logoSize + S(dense ? 10 : 12);
     int titleRight = std::max(titleLeft + S(100), (int)pill.left - S(12));
-    RECT titleR = {titleLeft, dense ? S(2) : S(10), titleRight, dense ? S(27) : S(36)};
+    RECT titleR = {titleLeft, hd.top + S(dense ? 2 : 8), titleRight, hd.top + S(dense ? 27 : 35)};
     // Two-tone wordmark: "A825" carries the signal orange, the descriptor stays quiet white.
     int wA = measureTextW(dc, g_fontTitle, L"A825");
     RECT aR = {titleLeft, titleR.top, std::min(titleRight, titleLeft + wA + S(2)), titleR.bottom};
@@ -4036,37 +4073,33 @@ static void paintMain(HDC target, int w, int h) {
     RECT restR = {titleLeft + wA + S(1), titleR.top, titleRight, titleR.bottom};
     drawTextIn(dc, L" GPU 渲染自测", restR, C_TEXT, g_fontTitle,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RECT subR = {titleLeft + S(1), dense ? S(27) : S(36), titleRight, dense ? S(43) : S(52)};
+    RECT subR = {titleLeft + S(1), hd.top + S(dense ? 27 : 35), titleRight, hd.top + S(dense ? 43 : 53)};
     drawTextIn(dc, L"Adreno 825 · Windows ARM64 · D3D11 压力自测", subR, C_DIM, g_fontSubtitle,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    fillRound(dc, pill, pillH / 2, C_RAIL, C_LINE_STRONG);
+    fillRound(dc, pill, pillH / 2, C_INSET, C_INSET_EDGE);
     {
         COLORREF pillCol = (g_driverType.find(L"WARP") != std::wstring::npos) ? C_AMBER : (g_d3dOk ? C_GREEN : C_DIM);
         int pcx = pill.left + S(15);
         int pcy = (pill.top + pill.bottom) / 2;
-        drawSignalDot(dc, pcx, pcy, pillCol, C_RAIL);
+        drawSignalDot(dc, pcx, pcy, pillCol, C_INSET);
         RECT pillText = {pill.left + S(26), pill.top, pill.right - S(10), pill.bottom};
         drawTextIn(dc, adapter, pillText, RGB(188, 205, 193), g_fontSmall,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
-    // Full-bleed telemetry rail background (drawn before the header rule so the rule spans it).
-    {
-        HBRUSH railB = CreateSolidBrush(C_RAIL);
-        FillRect(dc, &g_railRect, railB);
-        DeleteObject(railB);
-        fillHairline(dc, g_railRect.left, headerH, g_railRect.left + lw, h, C_HAIRLINE);
-    }
-    fillHairline(dc, 0, headerH, w, headerH + lw, C_HAIRLINE);
+    // ----- v4.11 right rail card background (drawn before contents so all sections share it) -----
+    fillRound(dc, g_railRect, S(dense ? 20 : 22), C_PANEL, C_PANEL_EDGE);
 
-    // ----- Left pane: stage head + framed viewport + flat task matrix -----
-    const RECT& canvas = g_canvasCard;
-    int capTop = canvas.top;
-    int capBottom = canvas.top + S(dense ? 24 : 26);
-    RECT capR = {canvas.left, capTop, canvas.left + S(100), capBottom};
+    // ----- v4.11 left stage card: rounded panel + padded header + rounded viewport -----
+    const RECT& sc = g_stageCardRect;
+    fillRound(dc, sc, S(dense ? 18 : 20), C_PANEL, C_PANEL_EDGE);
+    int scPadX = S(dense ? 8 : 10);
+    int capTop = sc.top + S(dense ? 7 : 9);
+    int capBottom = capTop + S(dense ? 24 : 30);
+    RECT capR = {sc.left + scPadX + S(3), capTop, sc.left + scPadX + S(108), capBottom};
     drawTextIn(dc, L"实时渲染预览", capR, C_TEXT2, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    RECT infoR = {capR.right + S(8), capTop, canvas.right, capBottom};
+    RECT infoR = {capR.right + S(8), capTop, sc.right - scPadX - S(3), capBottom};
     wchar_t info[160];
     if (g_d3dOk) {
         if (!g_running) {
@@ -4131,28 +4164,31 @@ static void paintMain(HDC target, int w, int h) {
     }
     drawTextIn(dc, info, infoR, C_DIM, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    // Stage frame (single quiet border; D3D child window sits on the 1px inset render rect).
-    fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);
+    // Rounded viewport frame; the D3D child window sits on the 1px inset render rect and is
+    // clipped to a matching rounded window region in layoutControls().
+    fillRound(dc, g_stageFrameRect, S(dense ? 12 : 14), C_STAGE, C_INSET_EDGE);
 
-    fillHairline(dc, g_taskStripRect.left, g_taskStripRect.top,
-                 g_taskStripRect.right, g_taskStripRect.top + lw, C_HAIRLINE);
     paintTaskStrip(dc);
 
-    // ----- Right rail: telemetry / status / log / transport footer (hairline separated) -----
+    // ----- Right rail: rounded telemetry / status / log / transport cards -----
     paintStatsCard(dc);
 
     {
-        fillHairline(dc, g_statusRect.left, g_statusRect.top,
-                     g_statusRect.right, g_statusRect.top + lw, C_HAIRLINE);
-        COLORREF sc = statusColor();
-        int railH = S(2);
-        int railTop = g_statusRect.bottom - railH;
-        int textTop = g_statusRect.top + S(dense ? 5 : 7);
-        int textBot = std::max(textTop + S(12), railTop - S(dense ? 4 : 5));
+        // v4.11 status strip is a rounded inset card; progress rail segments are pills.
+        fillRound(dc, g_statusRect, S(dense ? 12 : 13), C_INSET, C_INSET_EDGE);
+        COLORREF scCol = statusColor();
+        int stPadX = S(dense ? 12 : 14);
+        int railH = S(3);
+        int railBottom = g_statusRect.bottom - S(dense ? 6 : 7);
+        int railTop = railBottom - railH;
+        int railLeft = g_statusRect.left + stPadX;
+        int railRight = g_statusRect.right - stPadX;
+        int textTop = g_statusRect.top + S(dense ? 5 : 6);
+        int textBot = std::max(textTop + S(12), railTop - S(dense ? 2 : 3));
         int cy = (textTop + textBot) / 2;
-        int cx = g_statusRect.left + S(6);
-        drawSignalDot(dc, cx, cy, sc, C_RAIL);
-        RECT hintR = {g_statusRect.right - S(76), textTop, g_statusRect.right, textBot};
+        int cx = g_statusRect.left + stPadX + S(4);
+        drawSignalDot(dc, cx, cy, scCol, C_INSET);
+        RECT hintR = {g_statusRect.right - stPadX - S(72), textTop, g_statusRect.right - stPadX, textBot};
         drawTextIn(dc, L"空格 启停", hintR, C_DIM, g_fontStatLabel,
                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         RECT sr = {cx + S(12), textTop, hintR.left - S(6), textBot};
@@ -4161,9 +4197,7 @@ static void paintMain(HDC target, int w, int h) {
 
         // v4.4：状态条底部 15 段任务进度轨（FeelCurve progress-steps 静态分段表达），
         // 每项完成/失败/中止/运行中颜色与任务序列一致，只在任务边界随主界面同步刷新。
-        int railLeft = g_statusRect.left;
-        int railRight = g_statusRect.right;
-        int railGap = S(2);
+        int railGap = S(3);
         int segW = (railRight - railLeft - railGap * (kTestTaskCount - 1)) / kTestTaskCount;
         if (segW >= 1 && railRight > railLeft) {
             HBRUSH bPending = CreateSolidBrush(RGB(28, 42, 34));
@@ -4171,6 +4205,8 @@ static void paintMain(HDC target, int w, int h) {
             HBRUSH bPass = CreateSolidBrush(C_GREEN);
             HBRUSH bFail = CreateSolidBrush(C_RED);
             HBRUSH bWarn = CreateSolidBrush(C_AMBER);
+            HGDIOBJ oldPenSt = SelectObject(dc, GetStockObject(NULL_PEN));
+            int roundD = std::max(2, railH);
             int x = railLeft;
             for (int i = 0; i < kTestTaskCount; ++i) {
                 const TaskResultInfo& res = g_taskResults[i];
@@ -4180,10 +4216,14 @@ static void paintMain(HDC target, int w, int h) {
                 else if (activeSeg) br = bActive;
                 else if (res.touched) br = bWarn;
                 int segR = (i == kTestTaskCount - 1) ? railRight : x + segW;
-                RECT seg = {x, railTop, std::min(railRight, segR), railTop + railH};
-                if (seg.right > seg.left && seg.bottom > seg.top) FillRect(dc, &seg, br);
+                if (segR > x) {
+                    HGDIOBJ oldBr = SelectObject(dc, br);
+                    RoundRect(dc, x, railTop, std::min(railRight, segR), railTop + railH, roundD, roundD);
+                    SelectObject(dc, oldBr);
+                }
                 x += segW + railGap;
             }
+            SelectObject(dc, oldPenSt);
             DeleteObject(bPending);
             DeleteObject(bActive);
             DeleteObject(bPass);
@@ -4192,14 +4232,11 @@ static void paintMain(HDC target, int w, int h) {
         }
     }
 
-    fillHairline(dc, g_logCard.left, g_logCard.top, g_logCard.right, g_logCard.top + lw, C_HAIRLINE);
     paintLogCard(dc);
 
-    // v4.9: transport footer at the bottom of the rail. Start (idle, orange) and Stop
-    // (running, solid crimson) share one primary slot, followed by two quiet utilities.
+    // v4.9/v4.11: transport footer at the bottom of the rail card. Start (idle, orange) and
+    // Stop (running, solid crimson) share one primary slot, followed by two quiet utilities.
     {
-        int footerRuleY = g_rectStart.top - S(dense ? 4 : 6);
-        fillHairline(dc, g_rectStart.left, footerRuleY, g_rectOpen.right, footerRuleY + lw, C_HAIRLINE);
         if (g_running) {
             drawButton(dc, g_rectStop, L"停止测试", BTN_STOP, true);
         } else {
@@ -4425,80 +4462,109 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
 static void layoutControls(int w, int h) {
     bool dense = h < S(620);
     g_denseLayout = dense;
-    int M = dense ? S(12) : S(20);
-    int headerH = dense ? S(46) : S(64);
-    int topPad = dense ? S(10) : S(14);
-    int bottomPad = dense ? S(10) : S(16);
-    int contentTop = headerH + topPad;
-    int contentBottom = std::max(contentTop + S(160), h - bottomPad);
+    // v4.11 soft-instrument shell: floating rounded header, stage card, task card and rail
+    // card on the window background. Inner content keeps the same semantic order as v4.10.
+    int outerX = dense ? S(10) : S(14);
+    int outerTop = dense ? S(8) : S(12);
+    int outerBottom = dense ? S(10) : S(14);
+    int headerH = dense ? S(46) : S(62);
+    int headerGap = dense ? S(8) : S(12);
+    g_headerRect = {outerX, outerTop, std::max(outerX + S(240), w - outerX), outerTop + headerH};
+    int mainTop = g_headerRect.bottom + headerGap;
+    int mainBottom = std::max(mainTop + S(160), h - outerBottom);
 
-    // Full-bleed telemetry rail on the right; the left pane is the stage + task matrix.
-    int railW = dense ? S(360) : S(392);
-    int gapLR = dense ? S(10) : S(18);
-    if (w - railW - gapLR - M < S(420)) {
-        railW = std::max(S(300), w - gapLR - M - S(420));
+    int railW = dense ? S(356) : S(402);
+    int gapMain = dense ? S(10) : S(14);
+    int usableW = std::max(S(1), w - outerX * 2);
+    if (usableW - railW - gapMain < S(420)) {
+        railW = std::max(S(300), usableW - gapMain - S(420));
     }
-    int railX = w - railW;
-    int leftL = M;
-    int leftR = railX - gapLR;
-    g_railRect = {railX, headerH, w, h};
-    g_canvasCard = {leftL, contentTop, leftR, contentBottom};
+    int railR = std::max(outerX + S(200), w - outerX);
+    int railX = railR - railW;
+    int leftL = outerX;
+    int leftR = std::max(leftL + S(200), railX - gapMain);
+    g_railRect = {railX, mainTop, railR, mainBottom};
 
-    // Left pane: stage header, 1px-inset D3D viewport frame, three-lane task sequence at the bottom.
-    int stageHeadH = dense ? S(30) : S(34);
-    int taskH = dense ? S(138) : S(164);
-    int taskTop = contentBottom - taskH;
-    g_taskStripRect = {leftL, taskTop, leftR, contentBottom};
-    int stageTop = contentTop + stageHeadH;
-    int stageBottom = std::max(stageTop + S(60), taskTop - S(dense ? 8 : 10));
-    g_stageFrameRect = {leftL, stageTop, leftR, stageBottom};
-    g_renderRect = {leftL + S(1), stageTop + S(1), leftR - S(1), stageBottom - S(1)};
+    // Left column: rounded stage card + rounded task card.
+    int taskH = dense ? S(163) : S(204);
+    int gapST = dense ? S(8) : S(12);
+    int taskTop = mainBottom - taskH;
+    g_taskStripRect = {leftL, taskTop, leftR, mainBottom};
+    g_stageCardRect = {leftL, mainTop, leftR, std::max(mainTop + S(80), taskTop - gapST)};
+    g_canvasCard = g_stageCardRect;
+
+    int scPadX = dense ? S(8) : S(10);
+    int scPadTop = dense ? S(7) : S(9);
+    int scPadBot = dense ? S(8) : S(10);
+    int stageHeadH = dense ? S(24) : S(30);
+    int stageHeadGap = dense ? S(4) : S(6);
+    int stageTop = g_stageCardRect.top + scPadTop + stageHeadH + stageHeadGap;
+    int stageBottom = std::max(stageTop + S(60), g_stageCardRect.bottom - scPadBot);
+    g_stageFrameRect = {leftL + scPadX, stageTop, leftR - scPadX, stageBottom};
+    int lw = std::max(1, S(1));
+    g_renderRect = {g_stageFrameRect.left + lw, g_stageFrameRect.top + lw,
+                    g_stageFrameRect.right - lw, g_stageFrameRect.bottom - lw};
     if (g_render) {
-        MoveWindow(g_render, g_renderRect.left, g_renderRect.top,
-                   std::max(1, (int)(g_renderRect.right - g_renderRect.left)),
-                   std::max(1, (int)(g_renderRect.bottom - g_renderRect.top)), TRUE);
+        int rw = std::max(1, (int)(g_renderRect.right - g_renderRect.left));
+        int rh = std::max(1, (int)(g_renderRect.bottom - g_renderRect.top));
+        MoveWindow(g_render, g_renderRect.left, g_renderRect.top, rw, rh, TRUE);
+        // Clip the D3D child window to match the rounded viewport frame. The region only
+        // affects compositing; the swap-chain size and all D3D calls remain unchanged.
+        int rr = std::max(2, S(dense ? 24 : 28));
+        HRGN clip = CreateRoundRectRgn(0, 0, rw + 1, rh + 1, rr, rr);
+        if (clip) {
+            if (!SetWindowRgn(g_render, clip, TRUE)) DeleteObject(clip);
+        }
     }
 
-    // v4.9 right rail: readout table (+ strip chart when tall) -> status -> log -> transport footer.
-    // Telemetry stays unbroken at the top and the action bar sits at the bottom edge like a bench console.
-    int innerL = railX + (dense ? S(14) : S(18));
-    int innerR = w - (dense ? S(14) : S(18));
-    int railContentH = contentBottom - contentTop;
+    // Right rail inner padding.
+    int rPadX = dense ? S(12) : S(16);
+    int rPadY = dense ? S(11) : S(14);
+    int innerL = railX + rPadX;
+    int innerR = railR - rPadX;
+    int innerTop = mainTop + rPadY;
+    int innerBottom = mainBottom - rPadY;
+    int railContentH = std::max(S(1), innerBottom - innerTop);
     int statsH;
     if (dense) {
-        statsH = S(116);   // header 18 + table rows 30/21/21/21 + top gap
+        statsH = S(127);   // header 18 + gap 6 + readout card (rows 30/21/21/21 + padding)
     } else {
-        statsH = (railContentH < S(660)) ? S(136) : S(232);
+        statsH = (railContentH >= S(600)) ? S(252) : S(140);
     }
-    g_statsCard = {innerL, contentTop, innerR, contentTop + statsH};
+    g_statsCard = {innerL, innerTop, innerR, innerTop + statsH};
 
     int y = g_statsCard.bottom + S(dense ? 8 : 12);
-    int statusH = S(dense ? 32 : 36);
+    int statusH = S(dense ? 36 : 42);
     g_statusRect = {innerL, y, innerR, y + statusH};
-    y += statusH + S(dense ? 6 : 10);
+    y += statusH + S(dense ? 8 : 12);
 
-    // Transport footer anchored to the bottom; the log console takes all remaining height.
-    int btnH = S(dense ? 34 : 40);
-    int footerTop = contentBottom - btnH;
-    int footerGap = S(dense ? 8 : 12);
+    // Transport footer anchored inside the rail card; the rounded log card takes the rest.
+    int footerH = dense ? S(38) : S(44);
+    int footerTop = innerBottom - footerH;
+    int footerGap = dense ? S(8) : S(12);
     g_logCard = {innerL, y, innerR, footerTop - footerGap};
-    int logHead = dense ? S(26) : S(28);
-    if (g_logCard.bottom < g_logCard.top + logHead + S(18)) {
-        g_logCard.bottom = g_logCard.top + logHead + S(18);
+    int logPadTop = dense ? S(8) : S(10);
+    int logPadBot = dense ? S(8) : S(10);
+    int logPadX = dense ? S(11) : S(13);
+    int logHeadH = dense ? S(20) : S(22);
+    int logBodyGap = dense ? S(5) : S(6);
+    if (g_logCard.bottom < g_logCard.top + logPadTop + logHeadH + logBodyGap + S(18) + logPadBot) {
+        g_logCard.bottom = g_logCard.top + logPadTop + logHeadH + logBodyGap + S(18) + logPadBot;
     }
-    g_logBodyRect = {innerL, y + logHead, innerR, g_logCard.bottom - S(2)};
+    g_logBodyRect = {innerL + logPadX, g_logCard.top + logPadTop + logHeadH + logBodyGap,
+                     innerR - (dense ? S(10) : S(12)), g_logCard.bottom - logPadBot};
     if (g_logBodyRect.bottom <= g_logBodyRect.top) g_logBodyRect.bottom = g_logBodyRect.top + 1;
 
-    int footerGapX = S(dense ? 6 : 8);
-    int innerW = innerR - innerL;
+    int footerGapX = S(dense ? 7 : 8);
+    int innerW = std::max(1, innerR - innerL);
     int primW = (innerW * 42) / 100;
     if (primW < S(112)) primW = std::min(innerW, S(112));
-    g_rectStart = {innerL, footerTop, innerL + primW, contentBottom};
+    g_rectStart = {innerL, footerTop, innerL + primW, innerBottom};
     g_rectStop = g_rectStart;
     int secL = innerL + primW + footerGapX;
     int secW = std::max(1, (innerR - secL - footerGapX) / 2);
-    g_rectCopy = {secL, footerTop, secL + secW, contentBottom};
-    g_rectOpen = {secL + secW + footerGapX, footerTop, innerR, contentBottom};
+    g_rectCopy = {secL, footerTop, secL + secW, innerBottom};
+    g_rectOpen = {secL + secW + footerGapX, footerTop, innerR, innerBottom};
 }
 
 static const RECT& buttonRectFor(int id) {
@@ -4957,7 +5023,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.10",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.11",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4983,10 +5049,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.10 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.11 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
+    logLine(L"[ui] v4.11 软仪器台再设计：悬浮圆角卡片壳体 · 圆角阶段泳道与双行步骤芯片 · 圆角遥测/图表/状态/日志内嵌卡片 · 胶囊按钮与圆角视口");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {

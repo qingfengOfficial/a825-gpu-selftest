@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A825 v4.11 UI redesign preview — Soft instrument shell</title>
+<style>
+  :root{
+    --bg:#080d0a; --panel:#0e1713; --panel-edge:#1f3128;
+    --inset:#0a120e; --inset-edge:#192a21;
+    --chip:#121f18; --chip-edge:#23372b;
+    --line:#1c2b23; --line-strong:#2a4033;
+    --text:#eef4ee; --text-2:#d6e3d9; --muted:#9fb2a5; --dim:#7f9486; --faint:#62786a;
+    --accent:#ff8a3d; --accent-hot:#ffa262; --accent-press:#e06c26; --accent-ink:#101510;
+    --live:#70c7ff; --green:#5ed68f; --red:#ff6b5e; --amber:#f1b84b;
+    --log:#b9cabe; --log-stat:#7cc7ff; --log-stage:#d6b6f6; --log-ok:#7ee0a5; --log-warn:#f1b84b; --log-err:#ff8377;
+    --ui:"Microsoft YaHei UI","Noto Sans CJK SC","Noto Sans SC",sans-serif;
+    --mono:"Consolas","DejaVu Sans Mono","Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;background:#040705;}
+  body{font-family:var(--ui);color:var(--text);display:flex;justify-content:center;}
+  .app{background:var(--bg);display:flex;flex-direction:column;overflow:hidden;position:relative;}
+  .app.dense{width:1120px;height:504px;padding:8px 10px 10px;gap:8px;}
+  .app.normal{width:1270px;height:820px;padding:12px 14px 14px;gap:12px;}
+
+  /* ---------- floating header ---------- */
+  header{display:flex;align-items:center;flex:none;background:var(--panel);border:1px solid var(--panel-edge);border-radius:18px;padding:0 12px;}
+  .dense header{height:46px;}
+  .normal header{height:62px;padding:0 16px;border-radius:20px;}
+  .brandmark{width:26px;height:26px;border-radius:9px;background:var(--accent);display:flex;align-items:center;justify-content:center;flex:none;}
+  .normal .brandmark{width:30px;height:30px;border-radius:10px;}
+  .brand{display:flex;flex-direction:column;justify-content:center;min-width:0;margin-left:10px;}
+  .normal .brand{margin-left:12px;}
+  .brand h1{margin:0;font-size:20px;line-height:23px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;color:var(--text);}
+  .normal .brand h1{font-size:22px;line-height:26px;}
+  .brand h1 b{color:var(--accent);font-weight:700;}
+  .brand p{margin:0;font-size:11px;line-height:14px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .normal .brand p{font-size:11.5px;line-height:15px;}
+  .adapter{margin-left:auto;display:flex;align-items:center;gap:7px;border:1px solid var(--inset-edge);background:var(--inset);border-radius:999px;color:#bccdc1;font-size:11.5px;white-space:nowrap;overflow:hidden;flex:none;height:28px;padding:0 12px;max-width:300px;}
+  .normal .adapter{height:30px;padding:0 13px;max-width:340px;font-size:12px;}
+  .adapter .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:none;box-shadow:0 0 0 3px rgba(94,214,143,.12);}
+  .adapter span{overflow:hidden;text-overflow:ellipsis;}
+
+  /* ---------- two floating columns ---------- */
+  main{flex:1;min-height:0;display:flex;gap:10px;}
+  .normal main{gap:14px;}
+  .left{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;}
+  .normal .left{gap:12px;}
+
+  /* ---------- stage card ---------- */
+  .stage-card{flex:1;min-height:0;background:var(--panel);border:1px solid var(--panel-edge);border-radius:18px;padding:7px 8px 8px;display:flex;flex-direction:column;}
+  .normal .stage-card{border-radius:20px;padding:9px 10px 10px;}
+  .stage-head{display:flex;align-items:center;flex:none;height:24px;padding:0 3px;margin-bottom:4px;}
+  .normal .stage-head{height:30px;padding:0 4px;margin-bottom:6px;}
+  .label{font-size:12px;font-weight:650;color:var(--text-2);letter-spacing:.01em;}
+  .normal .label{font-size:12.5px;}
+  .meta{margin-left:auto;font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:12px;}
+  .normal .meta{font-size:11.5px;}
+  .stage{flex:1;min-height:0;position:relative;background:var(--stage);border:1px solid var(--inset-edge);border-radius:13px;overflow:hidden;}
+  .normal .stage{border-radius:15px;}
+  .stage .scene-sim{position:absolute;inset:0;display:block;}
+  .stage .scene-sim svg{width:100%;height:100%;display:block;}
+  .stage .grid{position:absolute;inset:0;background-image:linear-gradient(rgba(112,199,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(112,199,255,.045) 1px,transparent 1px);background-size:40px 40px;pointer-events:none;opacity:.55;}
+  .stage .vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,transparent 45%,rgba(0,0,0,.55) 100%);pointer-events:none;}
+  .idle{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;}
+  .idle .backgrid{position:absolute;inset:0;background-image:linear-gradient(rgba(112,199,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(112,199,255,.05) 1px,transparent 1px);background-size:36px 36px;}
+  .idle .corners i{position:absolute;width:18px;height:18px;border-color:#2c3f34;border-style:solid;border-width:0;border-radius:6px;opacity:.8;}
+  .idle .corners i:nth-child(1){left:16px;top:16px;border-left-width:2px;border-top-width:2px;}
+  .idle .corners i:nth-child(2){right:16px;top:16px;border-right-width:2px;border-top-width:2px;}
+  .idle .corners i:nth-child(3){left:16px;bottom:16px;border-left-width:2px;border-bottom-width:2px;}
+  .idle .corners i:nth-child(4){right:16px;bottom:16px;border-right-width:2px;border-bottom-width:2px;}
+  .idle .stagelabel{position:absolute;left:22px;top:12px;font:11px var(--mono);color:var(--dim);letter-spacing:.04em;}
+  .idle .core{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;padding:0 24px;}
+  .idle svg.pulse{width:250px;height:46px;margin-bottom:8px;}
+  .idle h2{font-size:20px;font-weight:650;margin:0 0 6px;letter-spacing:-.01em;}
+  .idle p{font-size:11.5px;line-height:1.55;color:var(--muted);margin:0;max-width:560px;}
+  .idle .foot{position:absolute;left:18px;right:18px;bottom:10px;display:flex;justify-content:space-between;font-size:10.5px;color:var(--dim);}
+  .idle .foot .r{font-family:var(--mono);}
+  .dense .idle .foot{display:none;}
+
+  /* ---------- task card: rounded phase lanes + step chips ---------- */
+  .task-section{flex:none;background:var(--panel);border:1px solid var(--panel-edge);border-radius:18px;padding:8px 10px 8px;}
+  .normal .task-section{border-radius:20px;padding:12px 14px 12px;}
+  .task-head{display:flex;align-items:center;height:20px;margin:0 2px 5px;}
+  .normal .task-head{height:22px;margin:0 2px 8px;}
+  .task-head .meta{font-family:var(--mono);font-size:11px;}
+  .normal .task-head .meta{font-size:11.5px;}
+  .lanes{display:flex;flex-direction:column;gap:4px;}
+  .normal .lanes{gap:6px;}
+  .lane{display:flex;align-items:stretch;height:38px;background:var(--inset);border:1px solid var(--inset-edge);border-radius:12px;padding:2px 4px 2px 3px;gap:4px;}
+  .normal .lane{height:46px;border-radius:13px;padding:3px 5px 3px 4px;gap:6px;}
+  .lane-gut{width:58px;flex:none;padding:0 2px 0 8px;display:flex;flex-direction:column;justify-content:center;gap:1px;position:relative;}
+  .normal .lane-gut{width:66px;padding:0 2px 0 10px;}
+  .lane-gut::before{content:"";position:absolute;left:2px;top:50%;width:3px;height:16px;margin-top:-8px;border-radius:2px;background:var(--accent);opacity:.9;}
+  .normal .lane-gut::before{height:19px;margin-top:-9.5px;}
+  .lane-gut b{font-size:10.5px;line-height:13px;font-weight:650;color:var(--text-2);white-space:nowrap;}
+  .normal .lane-gut b{font-size:11px;line-height:14px;}
+  .lane-gut span{font:9.5px var(--mono);line-height:12px;color:var(--dim);white-space:nowrap;}
+  .normal .lane-gut span{font-size:10px;line-height:13px;}
+  .lane-tasks{flex:1;min-width:0;display:grid;gap:4px;}
+  .normal .lane-tasks{gap:6px;}
+  .task{position:relative;min-width:0;display:flex;flex-direction:column;justify-content:center;padding:0 8px 0 10px;background:var(--chip);border:1px solid var(--chip-edge);border-radius:8px;}
+  .normal .task{padding:0 9px 0 11px;border-radius:10px;}
+  .task::before{content:"";position:absolute;left:4px;top:6px;bottom:6px;width:3px;border-radius:2px;background:transparent;}
+  .normal .task::before{left:4px;top:7px;bottom:7px;}
+  .task .l1{display:flex;align-items:center;gap:5px;min-width:0;height:16px;}
+  .normal .task .l1{height:18px;gap:6px;}
+  .task .l2{display:flex;align-items:center;gap:5px;min-width:0;height:13px;margin-top:1px;}
+  .normal .task .l2{height:14px;margin-top:2px;}
+  .task .idx{font:700 10px var(--mono);color:var(--faint);flex:none;}
+  .normal .task .idx{font-size:10.5px;}
+  .task .name{font-size:12px;line-height:16px;font-weight:550;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1;}
+  .normal .task .name{font-size:12.5px;line-height:17px;}
+  .task .mark-ic{width:10px;height:10px;flex:none;display:none;}
+  .normal .task .mark-ic{width:11px;height:11px;}
+  .task .live-dot{width:6px;height:6px;border-radius:50%;background:var(--live);box-shadow:0 0 0 2px rgba(112,199,255,.2);flex:none;display:none;}
+  .task .state{font-size:10px;line-height:13px;color:var(--dim);white-space:nowrap;flex:none;margin-left:5px;}
+  .normal .task .state{font-size:10.5px;line-height:14px;margin-left:6px;}
+  .task .dur{margin-left:auto;font:10px var(--mono);line-height:13px;color:var(--dim);flex:none;}
+  .normal .task .dur{font-size:10.5px;line-height:14px;}
+  .task.pass{background:rgba(94,214,143,.085);border-color:rgba(94,214,143,.30);}
+  .task.pass::before{background:var(--green);}
+  .task.pass .idx,.task.pass .state{color:var(--green);}
+  .task.pass .name{color:#d2e3d7;}
+  .task.pass .mark-ic{display:block;}
+  .task.pass .dur{color:#6b8a76;}
+  .task.fail{background:rgba(255,107,94,.095);border-color:rgba(255,107,94,.34);}
+  .task.fail::before{background:var(--red);}
+  .task.fail .idx,.task.fail .state{color:var(--red);}
+  .task.fail .name{color:#f4c0ba;}
+  .task.fail .mark-ic{display:block;}
+  .task.fail .dur{color:#9c6d68;}
+  .task.active{background:rgba(112,199,255,.145);border-color:rgba(112,199,255,.48);}
+  .task.active::before{background:var(--live);}
+  .task.active .idx,.task.active .state{color:var(--live);}
+  .task.active .name{color:var(--text);}
+  .task.active .live-dot{display:block;}
+  .task.active .dur{color:#8db4cc;}
+  .task.pending .state{color:var(--faint);}
+  .task.pending .name{color:#93a698;}
+
+  /* ---------- right rail card ---------- */
+  .rail{width:356px;flex:none;background:var(--panel);border:1px solid var(--panel-edge);border-radius:20px;display:flex;flex-direction:column;padding:11px 12px;gap:8px;}
+  .normal .rail{width:402px;border-radius:22px;padding:14px 16px;gap:12px;}
+  .telemetry{flex:none;display:flex;flex-direction:column;gap:6px;}
+  .normal .telemetry{gap:8px;}
+  .perf-head{display:flex;align-items:center;height:18px;padding:0 2px;}
+  .normal .perf-head{height:20px;}
+  .perf-head .label{font-size:11.5px;font-weight:650;color:var(--muted);letter-spacing:.02em;}
+  .perf-head .mark{margin-left:auto;font-size:11.5px;color:var(--live);display:flex;align-items:center;gap:6px;}
+  .perf-head .mark i{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px rgba(112,199,255,.14);}
+
+  .readout{background:var(--inset);border:1px solid var(--inset-edge);border-radius:13px;padding:4px 10px;display:flex;flex-direction:column;}
+  .normal .readout{border-radius:14px;padding:5px 12px;}
+  .readout .row{display:grid;grid-template-columns:72px 1fr 36px;align-items:center;min-height:21px;}
+  .normal .readout .row{grid-template-columns:82px 1fr 40px;min-height:22px;}
+  .readout .row + .row{border-top:1px solid rgba(255,255,255,.05);}
+  .readout .row.primary{min-height:30px;}
+  .normal .readout .row.primary{min-height:34px;}
+  .readout .lab{font-size:11px;color:var(--dim);line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .readout .row.primary .lab{color:var(--muted);}
+  .readout .num{font-family:var(--mono);font-weight:700;text-align:right;padding-right:4px;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;color:var(--text-2);}
+  .readout .row.primary .num{font-size:24px;color:var(--text);}
+  .readout .row:not(.primary) .num{font-size:17px;}
+  .readout .unit{font-size:11px;color:var(--dim);padding-left:6px;line-height:1;transform:translateY(2px);white-space:nowrap;}
+  .readout .row.primary .unit{transform:translateY(3px);}
+  .dense .readout .row.primary .unit{transform:translateY(2px);}
+
+  /* chart card */
+  .chart{flex:none;background:var(--inset);border:1px solid var(--inset-edge);border-radius:14px;padding:7px 10px 8px;display:flex;flex-direction:column;}
+  .dense .chart{display:none;}
+  .chart-head{display:flex;align-items:center;justify-content:space-between;height:18px;font-size:11px;color:var(--dim);}
+  .chart-head .t{color:var(--muted);}
+  .chart-head .peak{font-family:var(--mono);font-size:10.5px;color:var(--dim);}
+  .chart-main{display:flex;margin-top:5px;height:48px;}
+  .chart-axis{width:28px;flex:none;position:relative;font:10.5px var(--mono);color:var(--dim);}
+  .chart-axis span{position:absolute;right:5px;transform:translateY(-50%);line-height:1;white-space:nowrap;}
+  .chart-axis span:nth-child(1){top:3px;}
+  .chart-axis span:nth-child(2){top:calc(50% + 3px);}
+  .chart-axis span:nth-child(3){top:calc(100% - 2px);}
+  .chart-plot{flex:1;min-width:0;position:relative;border-bottom:1px solid rgba(255,255,255,.06);}
+  .chart-plot svg{display:block;width:100%;height:100%;}
+  .chart-plot .hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--dim);}
+  .chart-foot{height:12px;margin-left:28px;display:flex;align-items:flex-end;justify-content:space-between;font:10.5px var(--mono);color:var(--dim);}
+  .chart-foot span:last-child{font-family:var(--ui);}
+
+  /* status strip */
+  .status{flex:none;position:relative;display:flex;align-items:center;height:36px;padding:0 12px 5px;background:var(--inset);border:1px solid var(--inset-edge);border-radius:12px;}
+  .normal .status{height:42px;padding:0 14px 6px;border-radius:13px;}
+  .sdot{width:7px;height:7px;border-radius:50%;background:var(--live);box-shadow:0 0 0 3px rgba(112,199,255,.15);flex:none;}
+  .stext{margin-left:9px;font-size:11.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+  .normal .stext{font-size:12px;}
+  .hint{margin-left:auto;padding-left:10px;font-size:10.5px;color:var(--dim);white-space:nowrap;flex:none;}
+  .railbar{position:absolute;left:12px;right:12px;bottom:6px;height:3px;display:flex;gap:3px;}
+  .normal .railbar{left:14px;right:14px;bottom:7px;}
+  .railbar i{flex:1;background:#1c2a22;border-radius:2px;}
+  .railbar i.pass{background:var(--green);} .railbar i.fail{background:var(--red);} .railbar i.active{background:var(--live);} .railbar i.warn{background:var(--amber);}
+
+  /* log card */
+  .log{flex:1;min-height:0;background:var(--inset);border:1px solid var(--inset-edge);border-radius:14px;padding:8px 10px 8px 11px;display:flex;flex-direction:column;}
+  .normal .log{padding:10px 12px 10px 13px;border-radius:15px;}
+  .log-head{display:flex;align-items:center;height:20px;flex:none;}
+  .normal .log-head{height:22px;}
+  .log-head .label{font-size:12px;font-weight:650;color:#c9d9ce;}
+  .log-head .meta{margin-left:auto;font-size:10.5px;color:#7c9284;padding-left:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .normal .log-head .meta{font-size:11px;}
+  .log-body{flex:1;min-height:0;overflow:hidden;margin-top:5px;font:11px/1.62 var(--mono);color:var(--log);white-space:pre-wrap;overflow-wrap:anywhere;}
+  .normal .log-body{font-size:11.5px;line-height:1.65;}
+  .log-body .stat{color:var(--log-stat);} .log-body .stage{color:var(--log-stage);} .log-body .ok{color:var(--log-ok);} .log-body .err{color:var(--log-err);} .log-body .warn{color:var(--log-warn);}
+
+  /* transport footer */
+  .footer{flex:none;display:flex;gap:7px;height:38px;}
+  .normal .footer{gap:8px;height:44px;}
+  .btn{display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line-strong);font-family:var(--ui);cursor:default;white-space:nowrap;box-sizing:border-box;padding:0;}
+  .normal .btn{gap:8px;}
+  .btn.primary{flex:none;width:42%;height:38px;border-radius:13px;font-size:12px;font-weight:650;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);}
+  .normal .btn.primary{height:44px;border-radius:15px;font-size:13px;}
+  .btn.primary svg{width:14px;height:14px;flex:none;}
+  .btn.primary.stop{background:#a8362f;border-color:#d65e54;color:#fff0ec;}
+  .btn.quiet{flex:1;min-width:0;height:38px;border-radius:12px;font-size:12px;font-weight:500;background:#111d17;border-color:#22352b;color:#b9cbbf;}
+  .normal .btn.quiet{height:44px;border-radius:13px;font-size:13px;font-weight:600;}
+  .btn.quiet svg{width:14px;height:14px;flex:none;}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header>
+    <div class="brandmark" aria-hidden="true">
+      <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M1.5 9h3.2l1.8-5 2.6 9.2 1.8-6 1.2 1.8h3.4" stroke="#101510" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <div class="brand"><h1><b>A825</b> GPU 渲染自测</h1><p>Adreno 825 · Windows ARM64 · D3D11 压力自测</p></div>
+    <div class="adapter"><i class="dot"></i><span id="adapterTxt">Adreno 825 (Turnip / Vulkan 1.3)</span></div>
+  </header>
+  <main>
+    <section class="left">
+      <div class="stage-card">
+        <div class="stage-head"><span class="label">实时渲染预览</span><span class="meta" id="renderMeta">3D 场景 64 实例 · 输出 640×360</span></div>
+        <div class="stage">
+        <div class="scene-sim" id="sceneSim">
+          <svg viewBox="0 0 800 460" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <radialGradient id="bg" cx="50%" cy="42%" r="70%">
+                <stop offset="0%" stop-color="#10262a"/><stop offset="45%" stop-color="#081416"/><stop offset="100%" stop-color="#030606"/>
+              </radialGradient>
+              <radialGradient id="core" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#ffd0a0" stop-opacity=".9"/>
+                <stop offset="22%" stop-color="#ff8a3d" stop-opacity=".42"/>
+                <stop offset="55%" stop-color="#ff8a3d" stop-opacity=".08"/>
+                <stop offset="100%" stop-color="#ff8a3d" stop-opacity="0"/>
+              </radialGradient>
+              <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#70c7ff" stop-opacity=".36"/>
+                <stop offset="55%" stop-color="#2a8fbf" stop-opacity=".12"/>
+                <stop offset="100%" stop-color="#70c7ff" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="ringA" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#70c7ff"/><stop offset="48%" stop-color="#bfe9ff"/><stop offset="100%" stop-color="#ff8a3d"/>
+              </linearGradient>
+              <linearGradient id="ringB" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ff8a3d"/><stop offset="55%" stop-color="#ffd0a0"/><stop offset="100%" stop-color="#70c7ff"/>
+              </linearGradient>
+              <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#70c7ff" stop-opacity=".20"/><stop offset="100%" stop-color="#70c7ff" stop-opacity="0"/>
+              </linearGradient>
+              <filter id="soft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="10"/></filter>
+              <filter id="soft2" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3"/></filter>
+            </defs>
+            <rect width="800" height="460" fill="url(#bg)"/>
+            <g fill="#bfe9ff" opacity=".55">
+              <circle cx="70" cy="58" r="1"/><circle cx="146" cy="112" r=".8"/><circle cx="238" cy="44" r="1.1"/><circle cx="332" cy="86" r=".7"/>
+              <circle cx="486" cy="54" r="1"/><circle cx="592" cy="96" r=".8"/><circle cx="688" cy="42" r="1.2"/><circle cx="746" cy="118" r=".7"/>
+              <circle cx="108" cy="176" r=".8"/><circle cx="206" cy="132" r=".6"/><circle cx="622" cy="152" r=".8"/><circle cx="716" cy="196" r=".9"/>
+              <circle cx="48" cy="246" r=".6"/><circle cx="764" cy="262" r=".7"/><circle cx="410" cy="34" r=".8"/><circle cx="556" cy="28" r=".6"/>
+            </g>
+            <ellipse cx="400" cy="202" rx="290" ry="130" fill="url(#halo)" filter="url(#soft)"/>
+            <g opacity=".5" stroke="#70c7ff" stroke-opacity=".22" fill="none">
+              <path d="M0 320 L800 320"/><path d="M0 344 L800 344"/><path d="M0 372 L800 372"/><path d="M0 404 L800 404"/><path d="M0 440 L800 440"/>
+              <path d="M400 320 L120 460"/><path d="M400 320 L250 460"/><path d="M400 320 L350 460"/><path d="M400 320 L450 460"/><path d="M400 320 L550 460"/><path d="M400 320 L680 460"/>
+            </g>
+            <rect x="0" y="320" width="800" height="140" fill="url(#floor)" opacity=".32"/>
+            <!-- glowing torus / shock rings -->
+            <g transform="translate(400 204)">
+              <ellipse rx="184" ry="108" fill="none" stroke="#70c7ff" stroke-opacity=".18" stroke-width="1"/>
+              <g fill="none" stroke="url(#ringA)" filter="url(#soft)" opacity=".75">
+                <ellipse rx="162" ry="94" stroke-width="14" transform="rotate(-14)"/>
+              </g>
+              <g fill="none">
+                <ellipse rx="168" ry="98" stroke="url(#ringA)" stroke-width="2.2" transform="rotate(-14)"/>
+                <ellipse rx="150" ry="86" stroke="url(#ringB)" stroke-width="1.5" transform="rotate(-14)" opacity=".9"/>
+                <ellipse rx="184" ry="104" stroke="#70c7ff" stroke-opacity=".28" stroke-width="1" transform="rotate(-14)"/>
+                <ellipse rx="124" ry="72" stroke="#bfe9ff" stroke-opacity=".25" stroke-width="1" transform="rotate(-14)"/>
+                <ellipse rx="98" ry="56" stroke="#ff8a3d" stroke-opacity=".32" stroke-width="1" transform="rotate(-14)"/>
+              </g>
+              <ellipse rx="112" ry="64" fill="url(#core)" filter="url(#soft)"/>
+              <ellipse rx="76" ry="42" fill="none" stroke="#ffe0bd" stroke-opacity=".55" stroke-width="1.4" transform="rotate(-14)"/>
+              <!-- orbiting bodies -->
+              <circle cx="161" cy="-38" r="7" fill="#70c7ff" filter="url(#soft2)"/>
+              <circle cx="161" cy="-38" r="4.2" fill="#d9f2ff"/>
+              <circle cx="-148" cy="52" r="5" fill="#ff8a3d" filter="url(#soft2)"/>
+              <circle cx="-148" cy="52" r="3" fill="#ffe0bd"/>
+              <circle cx="34" cy="-94" r="3.4" fill="#bfe9ff"/>
+              <circle cx="-68" cy="88" r="2.6" fill="#ffb27a"/>
+            </g>
+            <rect width="800" height="460" fill="none"/>
+          </svg>
+        </div>
+          <div class="grid" id="stageGrid"></div>
+          <div class="vignette" id="stageVignette"></div>
+          <div class="idle" id="idle">
+            <div class="backgrid"></div>
+            <div class="corners"><i></i><i></i><i></i><i></i></div>
+            <div class="stagelabel" id="stageLabel">渲染舞台 · 待机</div>
+            <div class="core">
+              <svg class="pulse" viewBox="0 0 250 46" fill="none"><path d="M0 25 H64 L74 25 L82 8 L92 38 L100 20 L108 25 H146 L154 25 L162 14 L170 34 L178 25 H250" stroke="#70c7ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><path d="M0 25 H250" stroke="#1d2d24" stroke-width="1"/></svg>
+              <h2 id="idleTitle">等待开始测试</h2>
+              <p id="idleDesc">点击「开始测试」运行 15 项任务（驱动体检 + 真 3D 压力 + 6 个第三方场景），约 111 秒后自动停止</p>
+            </div>
+            <div class="foot"><span>驱动体检 + 压力测试 15 项 · 约 111 秒 · 渲染上限 960×540</span><span class="r">D3D11 · BGRA8 · PRESENT(0,0)</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="task-section">
+        <div class="task-head"><span class="label">任务序列</span><span class="meta" id="taskMeta">任务 8 / 15 · 测量中</span></div>
+        <div class="lanes" id="lanes"></div>
+      </div>
+    </section>
+    <aside class="rail">
+      <section class="telemetry">
+        <div class="perf-head"><span class="label">实时遥测</span><span class="mark" id="statMark"><i></i>实时更新</span></div>
+        <div class="readout">
+          <div class="row primary"><span class="lab">帧率</span><span class="num" id="vFps">172.8</span><span class="unit">FPS</span></div>
+          <div class="row"><span class="lab">平均帧耗时</span><span class="num" id="vAvg">5.79</span><span class="unit">ms</span></div>
+          <div class="row"><span class="lab">最慢帧</span><span class="num" id="vMax">8.12</span><span class="unit">ms</span></div>
+          <div class="row"><span class="lab">渲染帧数</span><span class="num" id="vFrames">2074</span><span class="unit">帧</span></div>
+        </div>
+        <div class="chart" id="chart">
+          <div class="chart-head"><span class="t">帧率记录</span><span class="peak" id="chartMeta">峰值 198.4 FPS · 近 60 秒</span></div>
+          <div class="chart-main">
+            <div class="chart-axis" id="chartAxis"></div>
+            <div class="chart-plot" id="chartPlot"></div>
+          </div>
+          <div class="chart-foot"><span>-60s</span><span>-30s</span><span>现在</span></div>
+        </div>
+      </section>
+      <section class="status"><i class="sdot" id="statusDot"></i><span class="stext" id="statusTxt">运行中 · 任务 8/15 甜甜圈</span><span class="hint">空格 启停</span><div class="railbar" id="rail"></div></section>
+      <section class="log"><div class="log-head"><span class="label">运行日志</span><span class="meta" id="logMeta">测量中 · 每项结束后刷新界面</span></div><div class="log-body" id="logBody"></div></section>
+      <div class="footer">
+        <button class="btn primary" id="btnPrimary"><svg viewBox="0 0 13 13"><path d="M3 1.8l8 4.7-8 4.7z" fill="#101510"/></svg><span id="btnPrimaryText">开始测试</span></button>
+        <button class="btn quiet"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.6" y="2.6" width="6" height="7" rx="1.2"/><rect x="4.4" y="1.6" width="6" height="7" rx="1.2" fill="#111d17"/></svg>复制日志</button>
+        <button class="btn quiet"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.2 3.4h3.4l1.6 1.7H10.8v4.9H1.2z"/></svg>打开目录</button>
+      </div>
+    </aside>
+  </main>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+const dense = q.get('dense') !== '0';
+const state = q.get('state') || 'running';
+const app = document.getElementById('app');
+app.className = 'app ' + (dense ? 'dense' : 'normal');
+const tasks = [
+ ['驱动体检',2],['呈现检查',2],['3D场景',12],['循环稳定',12],['自适变载',8],['显存校验',4],['缩放切换',3],['甜甜圈',10],
+ ['持续烤机',10],['光线步进',8],['海洋渲染',8],['分形灯泡',8],['深空星云',8],['太空行星',8],['霓虹城市',8]
+];
+const statuses = ['pass','pass','pass','fail','pass','pass','pass','active','','','','','','','',''];
+const checkSvg = '<svg class="mark-ic" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.2l2.3 2.3 4.7-5"/></svg>';
+const crossSvg = '<svg class="mark-ic" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
+
+function renderTasks(){
+  const host = document.getElementById('lanes');
+  const phases = [
+    {name:'基础', items:[0,1,2]},
+    {name:'压力', items:[3,4,5,6,7,8]},
+    {name:'场景', items:[9,10,11,12,13,14]}
+  ];
+  host.innerHTML = phases.map(ph=>{
+    const secs = ph.items.reduce((a,i)=>a+tasks[i][1],0);
+    const cells = ph.items.map(i=>{
+      const st = state==='zero' ? 'pending' : (statuses[i] || 'pending');
+      const label = st==='pass'?'通过':st==='fail'?'未通过':st==='active'?'运行中':'待测';
+      const glyph = st==='pass' ? checkSvg : st==='fail' ? crossSvg : st==='active' ? '<i class="live-dot"></i>' : '';
+      return `<div class="task ${st}"><div class="l1"><span class="idx">${String(i+1).padStart(2,'0')}</span><span class="name">${tasks[i][0]}</span>${glyph}</div><div class="l2"><span class="state">${label}</span><span class="dur">${tasks[i][1]}s</span></div></div>`;
+    }).join('');
+    return `<div class="lane"><div class="lane-gut"><b>${ph.name}</b><span>${secs}s</span></div><div class="lane-tasks" style="grid-template-columns:repeat(${ph.items.length},minmax(0,1fr))">${cells}</div></div>`;
+  }).join('');
+}
+function renderRail(){
+  document.getElementById('rail').innerHTML = tasks.map((t,i)=>{
+    const st = state==='zero' ? '' : (statuses[i] || '');
+    return `<i class="${st}"></i>`;
+  }).join('');
+}
+function setStatusColor(color, dotGlow){
+  const dot = document.getElementById('statusDot');
+  dot.style.background = color;
+  dot.style.boxShadow = '0 0 0 3px ' + dotGlow;
+}
+
+// v4.9: deterministic sample series for the strip chart. The values are illustrative design
+// preview data only; the real C++ app plots its g_fpsHist[] samples on the same geometry.
+function makeSeries(base, amp, seed0, ramp, dipAt, dipVal){
+  let seed = seed0, out = [];
+  for (let i = 0; i < 60; i++) {
+    seed = (seed * 9301 + 49297) % 233280;
+    const r = seed / 233280;
+    const rampK = ramp ? Math.min(1, 0.48 + 0.52 * i / (60 * ramp)) : 1;
+    let v = base * rampK + (r - 0.5) * 2 * amp + Math.sin(i / 5.2) * amp * 0.55;
+    if (i === dipAt) v = dipVal;
+    out.push(Math.max(0.5, v));
+  }
+  return out;
+}
+function niceScale(peak){
+  const raw = Math.max(10, peak * 1.15);
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  let n = raw / p;
+  if (n <= 1) n = 1; else if (n <= 2) n = 2; else if (n <= 2.5) n = 2.5; else if (n <= 5) n = 5; else n = 10;
+  return n * p;
+}
+function fmtTick(v){ return v >= 10 ? String(Math.round(v)) : v.toFixed(1); }
+function renderChart(vals){
+  const chart = document.getElementById('chart');
+  const axis = document.getElementById('chartAxis');
+  const plot = document.getElementById('chartPlot');
+  const meta = document.getElementById('chartMeta');
+  chart.style.display = dense ? 'none' : 'block';
+  if (!vals || vals.length < 2) {
+    axis.innerHTML = '';
+    plot.innerHTML = '<div class="hint">开始测试后记录帧率</div>';
+    meta.textContent = '近 60 秒 · 等待采样';
+    return;
+  }
+  const peak = Math.max(...vals);
+  const scale = niceScale(peak);
+  meta.textContent = `峰值 ${peak.toFixed(1)} FPS · 近 60 秒`;
+  axis.innerHTML = `<span>${fmtTick(scale)}</span><span>${fmtTick(scale * 0.5)}</span><span>0</span>`;
+  const W = 326, H = 55, top = 2, bottom = 54;
+  const pts = vals.map((v, i) => {
+    const x = i / (59) * (W - 2);
+    let y = bottom - (bottom - top) * (v / scale);
+    if (y < top) y = top; if (y > bottom) y = bottom;
+    return [x, y];
+  });
+  const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+  const last = pts[pts.length - 1];
+  const area = `${line} L${last[0].toFixed(1)},${bottom} L0,${bottom} Z`;
+  const ticks = [1,2,3].map(k => `<line x1="${(k*W/4).toFixed(1)}" y1="${H-4}" x2="${(k*W/4).toFixed(1)}" y2="${H}" stroke="#22332a" stroke-width="1"/>`).join('');
+  plot.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+    <defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#70c7ff" stop-opacity=".15"/><stop offset="100%" stop-color="#70c7ff" stop-opacity=".02"/></linearGradient></defs>
+    <line x1="0" y1=".5" x2="${W}" y2=".5" stroke="#17231d" stroke-width="1"/>
+    <line x1="0" y1="${H/2}" x2="${W}" y2="${H/2}" stroke="#17231d" stroke-width="1"/>
+    ${ticks}
+    <path d="${area}" fill="url(#chartFill)"/>
+    <path d="${line}" fill="none" stroke="#70c7ff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="6" fill="#70c7ff" fill-opacity=".19"/>
+    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.2" fill="#eef4ee"/>
+  </svg>`;
+}
+function setPrimaryStop(){
+  const b = document.getElementById('btnPrimary');
+  b.classList.add('stop');
+  b.querySelector('svg').outerHTML = '<svg viewBox="0 0 13 13"><rect x="2.2" y="2.2" width="8.6" height="8.6" rx="1.5" fill="currentColor"/></svg>';
+  document.getElementById('btnPrimaryText').textContent = '停止测试';
+}
+function setPrimaryStart(){
+  const b = document.getElementById('btnPrimary');
+  b.classList.remove('stop');
+  b.querySelector('svg').outerHTML = '<svg viewBox="0 0 13 13"><path d="M3 1.8l8 4.7-8 4.7z" fill="#101510"/></svg>';
+  document.getElementById('btnPrimaryText').textContent = '开始测试';
+}
+
+function applyState(){
+  renderTasks(); renderRail();
+  const scene = document.getElementById('sceneSim');
+  const grid = document.getElementById('stageGrid');
+  const vig = document.getElementById('stageVignette');
+  const idle = document.getElementById('idle');
+  const sm = document.getElementById('statMark');
+  if (state === 'zero') {
+    scene.style.display = 'none'; grid.style.display = 'none'; vig.style.display = 'none';
+    idle.style.display = 'flex';
+    document.getElementById('adapterTxt').textContent = 'GPU 初始化中…';
+    document.getElementById('renderMeta').textContent = '就绪 · 预览输出 640×360';
+    document.getElementById('stageLabel').textContent = '渲染舞台 · 待机';
+    document.getElementById('idleTitle').textContent = '等待开始测试';
+    document.getElementById('idleDesc').textContent = '点击「开始测试」运行 15 项任务（驱动体检 + 真 3D 压力 + 6 个第三方场景），约 111 秒后自动停止';
+    document.getElementById('taskMeta').textContent = '共 15 项 · 约 111 秒';
+    document.getElementById('taskMeta').style.color = 'var(--dim)';
+    sm.innerHTML = '<i></i>等待开始'; sm.style.color = 'var(--dim)';
+    document.getElementById('vFps').textContent = '0.0';
+    document.getElementById('vAvg').textContent = '0.00';
+    document.getElementById('vMax').textContent = '0.00';
+    document.getElementById('vFrames').textContent = '0';
+    setPrimaryStart();
+    document.getElementById('statusTxt').textContent = '等待开始测试';
+    setStatusColor('var(--live)', 'rgba(112,199,255,.15)');
+    document.getElementById('logMeta').textContent = '实时写入 .log · Ctrl+C 复制';
+    const lb = document.getElementById('logBody');
+    lb.textContent = '暂无日志'; lb.style.color = 'var(--dim)';
+    renderChart([]);
+  } else if (state === 'worst') {
+    setPrimaryStop();
+    document.getElementById('taskMeta').style.color = 'var(--live)';
+    document.getElementById('adapterTxt').textContent = 'Qualcomm Adreno (TM) 825 Turnip Mesa 26.1.0-devel-20270101-arm64 WARP fallback';
+    document.getElementById('renderMeta').textContent = '3D 场景 64 实例 · 输出 640×360';
+    document.getElementById('vFps').textContent = '1284.5';
+    document.getElementById('vAvg').textContent = '12.345';
+    document.getElementById('vMax').textContent = '128.99';
+    document.getElementById('vFrames').textContent = '12345678';
+    document.getElementById('taskMeta').textContent = '任务 8 / 15 · 测量中';
+    document.getElementById('statusTxt').textContent = '运行中 · 任务 8/15 甜甜圈（驱动恢复重试后继续，设备未丢失）';
+    setStatusColor('var(--live)', 'rgba(112,199,255,.15)');
+    document.getElementById('logMeta').textContent = '测量中 · 每项结束后刷新界面';
+    document.getElementById('logMeta').style.color = 'var(--live)';
+    document.getElementById('logBody').style.color = '';
+    document.getElementById('logBody').innerHTML = `<span class="stat">[stat] 1234.5 FPS 平均 0.81 ms 最慢帧 12.34 ms 帧数 12345678</span>\n<span class="warn">[ui] 整窗绘制较慢（上次 128 ms，阈值 75 ms），空闲微动效自动切换为静态显示</span>\n<span class="err">[error] 设备在体检期间报告异常: DXGI_ERROR_DEVICE_REMOVED 0x887A0005 (路径 C:\\Users\\Administrator\\AppData\\Local\\A825GpuSelfTest\\logs\\very-long-diagnostic-log-file-name-20270101_235959.log)</span>`;
+    renderChart(makeSeries(1250, 95, 23, 0.4, 38, 680));
+  } else {
+    setPrimaryStop();
+    document.getElementById('taskMeta').style.color = 'var(--live)';
+    document.getElementById('vFps').textContent = '172.8';
+    document.getElementById('vAvg').textContent = '5.79';
+    document.getElementById('vMax').textContent = '8.12';
+    document.getElementById('vFrames').textContent = '2074';
+    document.getElementById('taskMeta').textContent = '任务 8 / 15 · 测量中';
+    document.getElementById('statusTxt').textContent = '运行中 · 任务 8/15 甜甜圈';
+    setStatusColor('var(--live)', 'rgba(112,199,255,.15)');
+    document.getElementById('logMeta').textContent = '测量中 · 每项结束后刷新界面';
+    document.getElementById('logMeta').style.color = 'var(--live)';
+    document.getElementById('logBody').style.color = '';
+    const logLines = [
+      ['stat','[stat] 172.8 FPS 平均 5.79 ms 最慢帧 8.12 ms 帧数 2074'],
+      ['stage','[stage] 首帧完成: Present=0x00000000 首帧耗时=21.21 ms'],
+      ['','[result] 3/15 3D场景 PASS 平均 172.80 FPS 最慢帧 8.12 ms 帧数 2074'],
+      ['stat','[stat] 171.9 FPS 平均 5.82 ms 最慢帧 7.90 ms 帧数 2062'],
+      ['err','[result] 4/15 循环稳定 FAIL 稳定性 96.83%'],
+      ['ok','[result] 7/15 缩放切换 PASS 12 次切换无错误'],
+      ['stage','[task] 8/15 甜甜圈 10s 开始 · 渲染区 640×360'],
+      ['','[stat] 170.4 FPS 平均 5.87 ms 最慢帧 8.40 ms 帧数 2044'],
+      ['stat','[stat] 172.1 FPS 平均 5.81 ms 最慢帧 8.09 ms 帧数 2065'],
+      ['','[thirdparty] 任务 10–15 场景移植自 AIO-Graphics-Test v2.5.1 (Apache-2.0)']
+    ];
+    document.getElementById('logBody').innerHTML = logLines.map(l=>`<span class="${l[0]}">${l[1]}</span>`).join('\n');
+    renderChart(makeSeries(176, 9, 11, 0.55));
+  }
+}
+applyState();
+</script>
+</body>
+</html>

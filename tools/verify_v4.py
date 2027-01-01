@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.10 (three-lane phase task sequence: 基础/压力/场景 lanes with two-line step cells carrying index + name + state glyph and explicit state word + seconds, lane frame/gutter rules only, phase totals; plus v4.9 instrument info panel, v4.8 single-panel shell, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.11 (soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.10" in main, "main.cpp missing v4.10 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.10)" in main, "main.cpp missing v4.10 start log")
+check("A825 GPU 渲染自测 v4.11" in main, "main.cpp missing v4.11 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.11)" in main, "main.cpp missing v4.11 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.10.0.0"' in rc and '"ProductVersion", "4.10.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.10.0.0")
-check("FILEVERSION 4,10,0,0" in rc and "PRODUCTVERSION 4,10,0,0" in rc, "app.rc fixed FILEVERSION is not 4,10,0,0")
+check('"FileVersion", "4.11.0.0"' in rc and '"ProductVersion", "4.11.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.11.0.0")
+check("FILEVERSION 4,11,0,0" in rc and "PRODUCTVERSION 4,11,0,0" in rc, "app.rc fixed FILEVERSION is not 4,11,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -67,10 +67,10 @@ check("InvalidateRect(g_main, nullptr, FALSE);" not in _bt, "beginTask still tri
 for token, msg in [
     ("g_denseLayout", "main.cpp missing dense layout flag"),
     ("bool dense = h < S(620);", "main.cpp missing short-window dense threshold"),
-    ("int headerH = dense ? S(46) : S(64);", "main.cpp dense header height missing"),
-    ("g_railRect = {railX, headerH, w, h};", "main.cpp missing full-bleed rail rect"),
-    ("int logHead = dense ? S(26) : S(28);", "main.cpp missing compressed log header"),
-    ("g_logBodyRect = {innerL, y + logHead, innerR, g_logCard.bottom - S(2)};", "main.cpp missing log body geometry"),
+    ("int headerH = dense ? S(46) : S(62);", "main.cpp v4.11 floating header height missing"),
+    ("g_railRect = {railX, mainTop, railR, mainBottom};", "main.cpp missing rounded rail card rect"),
+    ("int logHeadH = dense ? S(20) : S(22);", "main.cpp missing log card header height"),
+    ("g_logBodyRect = {innerL + logPadX, g_logCard.top + logPadTop + logHeadH + logBodyGap,", "main.cpp missing inset log body geometry"),
     ("g_testAborted", "main.cpp missing explicit abort flag"),
     ("L\"未通过 · 通过 %d / %d\"", "main.cpp missing failed task-strip meta text"),
     ("mark = L\"未通过\"; markColor = C_RED;", "main.cpp missing failed stats mark"),
@@ -202,57 +202,82 @@ for token, msg in [
 ]:
     check(token in main, msg)
 
-# v4.8: Test Bench second pass — single-panel instrument shell (no nested cards).
+# v4.8/v4.11: soft-instrument shell — v4.8 single-panel hairline shell was replaced in
+# v4.11 by floating rounded cards with inset rounded sub-cards (no full-bleed rail/header rule).
 for token, msg in [
-    ("C_RAIL = RGB(13, 20, 16)", "v4.8 missing telemetry rail surface color"),
-    ("C_STAGE = RGB(5, 8, 6)", "v4.8 missing stage viewport color"),
-    ("C_TEXT2 = RGB(214, 227, 217)", "v4.8 missing secondary text color"),
-    ("C_FAINT = RGB(92, 113, 99)", "v4.8 missing faint text color"),
-    ("C_MATRIX_LINE = RGB(24, 36, 29)", "v4.8 missing flat matrix grid color"),
-    ("C_LINE_STRONG = RGB(38, 54, 44)", "v4.8 missing adapter pill border color"),
-    ("C_HAIRLINE = RGB(28, 41, 33)", "v4.8 hairline color out of sync"),
-    ("g_railRect", "v4.8 missing full-bleed rail rect"),
-    ("g_stageFrameRect", "v4.8 missing stage frame rect"),
+    ("C_BG = RGB(8, 13, 10)", "v4.11 missing deep window background color"),
+    ("C_PANEL = RGB(14, 23, 19)", "v4.11 missing floating panel color"),
+    ("C_PANEL_EDGE = RGB(31, 49, 40)", "v4.11 missing floating panel edge color"),
+    ("C_INSET = RGB(10, 18, 14)", "v4.11 missing inset card color"),
+    ("C_INSET_EDGE = RGB(25, 42, 33)", "v4.11 missing inset card edge color"),
+    ("C_CHIP = RGB(18, 31, 24)", "v4.11 missing step chip color"),
+    ("C_CHIP_EDGE = RGB(35, 55, 43)", "v4.11 missing step chip edge color"),
+    ("C_RAIL = RGB(14, 23, 19)", "v4.11 missing rail card surface color"),
+    ("C_STAGE = RGB(5, 8, 6)", "v4.11 missing stage viewport color"),
+    ("C_TEXT2 = RGB(214, 227, 217)", "v4.11 missing secondary text color"),
+    ("C_FAINT = RGB(98, 120, 106)", "v4.11 missing faint text color"),
+    ("C_LINE_STRONG = RGB(42, 64, 51)", "v4.11 missing adapter pill border color"),
+    ("C_HAIRLINE = RGB(28, 43, 35)", "v4.11 hairline color out of sync"),
+    ("static RECT g_headerRect = {};", "v4.11 missing header card rect"),
+    ("static RECT g_stageCardRect = {};", "v4.11 missing stage card rect"),
+    ("g_railRect", "v4.11 missing rail card rect"),
+    ("g_stageFrameRect", "v4.11 missing stage frame rect"),
     ("static void drawSignalDot(HDC dc, int cx, int cy, COLORREF col, COLORREF surface)", "v4.8 missing shared signal dot helper"),
-    ("int headerH = dense ? S(46) : S(64);", "v4.8 header height missing"),
-    ("int railW = dense ? S(360) : S(392);", "v4.8 rail width rule missing"),
-    ("int innerL = railX + (dense ? S(14) : S(18));", "v4.8 rail inner padding missing"),
-    ("int headerH = S(dense ? 18 : 20);", "v4.8 stats header height missing"),
-    ("int fpsH = S(dense ? 30 : 34);", "v4.8 primary readout row height missing"),
-    ("int secH = S(dense ? 21 : 23);", "v4.8 secondary readout row height missing"),
-    ("sg.labelW = S(dense ? 76 : 86);", "v4.8 label column width missing"),
-    ("sg.unitColW = S(dense ? 38 : 42);", "v4.8 unit column width missing"),
-    ("sg.ruleY[i] = y;", "v4.8 readout row rules missing"),
-    ("sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(200);", "v4.8 sparkline height gate missing"),
-    ("drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);", "v4.8 FPS not drawn through shared value helper"),
-    ("const wchar_t* labels[4] = {L\"帧率\", L\"平均帧耗时\", L\"最慢帧\", L\"渲染帧数\"};", "v4.8 metric labels incomplete"),
-    ("drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);", "v4.8 secondary metrics not drawn through shared helper"),
-    ("FillRect(dc, &vr, bg);", "v4.8 live refresh does not clear value+unit rect"),
-    ("HBRUSH bg = CreateSolidBrush(C_RAIL);", "v4.8 live refresh does not use rail surface color"),
-    ("L\"任务序列\"", "v4.8 task matrix title missing"),
-    ("L\"实时渲染预览\"", "v4.8 stage caption missing"),
-    ("L\"空格 启停\"", "v4.8 status hint missing"),
-    ("int taskH = dense ? S(138) : S(164);", "v4.10 task strip height missing"),
-    ("int stageHeadH = dense ? S(30) : S(34);", "v4.8 stage header height missing"),
-    ("int btnH = S(dense ? 34 : 40);", "v4.9 transport button height missing"),
-    ("g_rectStart = {innerL, footerTop, innerL + primW, contentBottom};", "v4.9 primary transport slot missing"),
-    ("g_rectStop = g_rectStart;", "v4.9 Start/Stop do not share the transport slot"),
-    ("int statusH = S(dense ? 32 : 36);", "v4.9 status row height missing"),
-    ("statsH = S(116);", "v4.9 dense stats height missing"),
-    ("statsH = (railContentH < S(660)) ? S(136) : S(232);", "v4.9 normal stats height rule missing"),
-    ("fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);", "v4.8 stage frame missing"),
-    ("RGB(28, 42, 34)", "v4.8 pending status rail color missing"),
+    ("int headerH = dense ? S(46) : S(62);", "v4.11 floating header height missing"),
+    ("int outerX = dense ? S(10) : S(14);", "v4.11 outer horizontal margin missing"),
+    ("int outerTop = dense ? S(8) : S(12);", "v4.11 outer top margin missing"),
+    ("int outerBottom = dense ? S(10) : S(14);", "v4.11 outer bottom margin missing"),
+    ("int headerGap = dense ? S(8) : S(12);", "v4.11 header gap missing"),
+    ("int railW = dense ? S(356) : S(402);", "v4.11 rail card width rule missing"),
+    ("int rPadX = dense ? S(12) : S(16);", "v4.11 rail inner padding missing"),
+    ("int rPadY = dense ? S(11) : S(14);", "v4.11 rail vertical inner padding missing"),
+    ("int headerH = S(dense ? 18 : 20);", "v4.11 stats header height missing"),
+    ("int fpsH = S(dense ? 30 : 34);", "v4.11 primary readout row height missing"),
+    ("int secH = S(dense ? 21 : 22);", "v4.11 secondary readout row height missing"),
+    ("sg.labelW = S(dense ? 72 : 82);", "v4.11 label column width missing"),
+    ("sg.unitColW = S(dense ? 36 : 40);", "v4.11 unit column width missing"),
+    ("sg.ruleY[i] = y;", "v4.11 readout row rules missing"),
+    ("sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(220);", "v4.11 chart height gate missing"),
+    ("drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);", "v4.11 FPS not drawn through shared value helper"),
+    ("const wchar_t* labels[4] = {L\"帧率\", L\"平均帧耗时\", L\"最慢帧\", L\"渲染帧数\"};", "v4.11 metric labels incomplete"),
+    ("drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);", "v4.11 secondary metrics not drawn through shared helper"),
+    ("FillRect(dc, &vr, bg);", "v4.11 live refresh does not clear value+unit rect"),
+    ("HBRUSH bg = CreateSolidBrush(C_INSET);", "v4.11 live refresh does not use inset card color"),
+    ("HBRUSH panelBg = CreateSolidBrush(C_PANEL);", "v4.11 live chart clear does not use floating panel color"),
+    ("L\"任务序列\"", "v4.11 task sequence title missing"),
+    ("L\"实时渲染预览\"", "v4.11 stage caption missing"),
+    ("L\"空格 启停\"", "v4.11 status hint missing"),
+    ("int taskH = dense ? S(163) : S(204);", "v4.11 task card height missing"),
+    ("int stageHeadH = dense ? S(24) : S(30);", "v4.11 stage card header height missing"),
+    ("int footerH = dense ? S(38) : S(44);", "v4.11 transport button height missing"),
+    ("g_rectStart = {innerL, footerTop, innerL + primW, innerBottom};", "v4.11 transport slot not anchored inside rail card"),
+    ("g_rectStop = g_rectStart;", "v4.11 Start/Stop do not share the transport slot"),
+    ("int statusH = S(dense ? 36 : 42);", "v4.11 status card height missing"),
+    ("statsH = S(127);", "v4.11 dense stats height missing"),
+    ("statsH = (railContentH >= S(600)) ? S(252) : S(140);", "v4.11 normal stats height rule missing"),
+    ("fillRound(dc, sg.readoutCard, S(g_denseLayout ? 12 : 14), C_INSET, C_INSET_EDGE);", "v4.11 readout inset card missing"),
+    ("fillRound(dc, sg.chartBlock, S(g_denseLayout ? 12 : 14), C_INSET, C_INSET_EDGE);", "v4.11 chart inset card missing"),
+    ("fillRound(dc, g_statusRect, S(dense ? 12 : 13), C_INSET, C_INSET_EDGE);", "v4.11 status inset card missing"),
+    ("fillRound(dc, g_stageFrameRect, S(dense ? 12 : 14), C_STAGE, C_INSET_EDGE);", "v4.11 rounded stage frame missing"),
+    ("CreateRoundRectRgn(0, 0, rw + 1, rh + 1, rr, rr);", "v4.11 rounded D3D child window region missing"),
+    ("SetWindowRgn(g_render, clip, TRUE)", "v4.11 D3D child window region not applied"),
+    ("fillRound(dc, hd, S(dense ? 18 : 20), C_PANEL, C_PANEL_EDGE);", "v4.11 floating header card fill missing"),
+    ("fillRound(dc, sc, S(dense ? 18 : 20), C_PANEL, C_PANEL_EDGE);", "v4.11 floating stage card fill missing"),
+    ("fillRound(dc, g_railRect, S(dense ? 20 : 22), C_PANEL, C_PANEL_EDGE);", "v4.11 floating rail card fill missing"),
+    ("fillRound(dc, g_logCard, S(g_denseLayout ? 13 : 15), C_INSET, C_INSET_EDGE);", "v4.11 rounded log card fill missing"),
+    ("RGB(28, 42, 34)", "v4.11 pending status rail color missing"),
     ("L\"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区\"", "v4.8 missing redesign startup log"),
     ("L\"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布\"", "v4.9 missing info panel startup log"),
     ("L\"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总\"", "v4.10 missing task sequence startup log"),
+    ("L\"[ui] v4.11 软仪器台再设计：悬浮圆角卡片壳体 · 圆角阶段泳道与双行步骤芯片 · 圆角遥测/图表/状态/日志内嵌卡片 · 胶囊按钮与圆角视口\"", "v4.11 missing soft-instrument startup log"),
 ]:
     check(token in main, msg)
-# Single-panel shell: the old nested card fills must be gone.
+# v4.11 rounded cards replace the v4.8 full-bleed shell; direct g_canvasCard/g_statsCard fills and old layout tokens stay gone.
 for stale, msg in [
-    ("fillRound(dc, g_canvasCard,", "v4.8 stale rounded canvas card fill still present"),
-    ("fillRound(dc, g_statsCard,", "v4.8 stale rounded stats card fill still present"),
-    ("fillRound(dc, g_logCard,", "v4.8 stale rounded log card fill still present"),
-    ("fillRound(dc, g_statusRect,", "v4.8 stale rounded status card fill still present"),
+    ("fillRound(dc, g_canvasCard,", "v4.11 stale direct canvas card fill still present"),
+    ("fillRound(dc, g_statsCard,", "v4.11 stale direct stats card fill still present"),
+    ("FillRect(dc, &g_railRect, railB);", "v4.11 stale full-bleed rail FillRect still present"),
+    ("fillHairline(dc, 0, headerH, w, headerH + lw, C_HAIRLINE);", "v4.11 stale full-width header rule still present"),
     ("int x1 = left + (totalW * 36) / 100;", "v4.8 stale 4-column stats layout still present"),
     ("int heroH = S(dense ? 44 : 50);", "v4.9 stale hero FPS row still present"),
     ("int colW = totalW / 3;", "v4.9 stale 3-column secondary metrics still present"),
@@ -264,19 +289,27 @@ for stale, msg in [
     check(stale not in main, msg)
 _v48_log = main[main.index("static void paintLogCard(HDC dc) {"):main.index("static void paintTaskStrip(HDC dc) {")]
 check("GetTextExtentPoint32W" in _v48_log and "trial.c_str()" in _v48_log, "v4.7 log wrap missing font measurement")
+check("fillRound(dc, g_logCard," in _v48_log, "v4.11 log card is not a rounded inset card")
 _v48_strip = main[main.index("static void paintTaskStrip(HDC dc) {"):main.index("// v4.5: keep a single client-sized compatible bitmap")]
 check("drawTextIn(dc, num, idxR" in _v48_strip, "v4.10 task sequence missing index render")
 check("MoveToEx(dc, gx2 + S(1), gy2 + S(5), nullptr);" in _v48_strip, "v4.10 task sequence missing check glyph")
 check("MoveToEx(dc, gx2 + S(2), gy2 + S(2), nullptr);" in _v48_strip, "v4.10 task sequence missing cross glyph")
-check("fillRound(" not in _v48_strip, "v4.10 task sequence still draws rounded chips")
+check("fillRound(dc, sr, S(dense ? 17 : 20), C_PANEL, C_PANEL_EDGE);" in _v48_strip, "v4.11 rounded task card fill missing")
+check("fillRound(dc, laneRect, S(dense ? 12 : 13), C_INSET, C_INSET_EDGE);" in _v48_strip, "v4.11 rounded phase lane missing")
+check("fillRound(dc, cell, S(dense ? 8 : 9), chipFill, chipEdge);" in _v48_strip, "v4.11 rounded step chip missing")
+check("fillRound(dc, stripeR, S(2), stripeCol, stripeCol);" in _v48_strip, "v4.11 rounded left status pill missing")
+check("fillRound(dc, tickR, S(2), C_ACCENT, C_ACCENT);" in _v48_strip, "v4.11 rounded phase accent tick missing")
 _v48_stats = main[main.index("static void paintStatsCard(HDC dc) {"):main.index("static void paintLiveStats() {")]
-check("drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);" in _v48_stats and "drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);" in _v48_stats, "v4.8 stats card does not use shared value drawing")
-check("L\"实时遥测\"" in _v48_stats and "paintStatsChart(dc, sg);" in _v48_stats, "v4.9 telemetry header or chart call missing")
-check("fillRound(" not in _v48_stats, "v4.8 stats section still fills a rounded card")
+check("drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);" in _v48_stats and "drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);" in _v48_stats, "v4.11 stats card does not use shared value drawing")
+check("L\"实时遥测\"" in _v48_stats and "paintStatsChart(dc, sg);" in _v48_stats, "v4.11 telemetry header or chart call missing")
+check("fillRound(dc, sg.readoutCard," in _v48_stats, "v4.11 stats readout inset card missing")
 _v48_main = main[main.index("static void paintMain(HDC target, int w, int h) {"):main.index("// v4.4: 记录整窗 GDI+ 绘制耗时")]
-check("FillRect(dc, &g_railRect, railB);" in _v48_main, "v4.8 paintMain missing full-bleed rail background")
-check("fillHairline(dc, 0, headerH, w, headerH + lw, C_HAIRLINE);" in _v48_main, "v4.8 paintMain missing full-width header rule")
-check("fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);" in _v48_main, "v4.8 paintMain missing stage frame")
+check("fillRound(dc, hd," in _v48_main, "v4.11 paintMain missing floating header card")
+check("fillRound(dc, g_railRect," in _v48_main, "v4.11 paintMain missing floating rail card")
+check("fillRound(dc, sc," in _v48_main, "v4.11 paintMain missing floating stage card")
+check("fillRound(dc, g_stageFrameRect, S(dense ? 12 : 14), C_STAGE, C_INSET_EDGE);" in _v48_main, "v4.11 paintMain missing rounded stage frame")
+check("fillRound(dc, g_statusRect, S(dense ? 12 : 13), C_INSET, C_INSET_EDGE);" in _v48_main, "v4.11 paintMain missing rounded status inset card")
+check("RoundRect(dc, x, railTop, std::min(railRight, segR), railTop + railH, roundD, roundD);" in _v48_main, "v4.11 status progress segments are not rounded")
 # v4.9: instrument info panel — readout table, real-axis strip chart, bottom transport footer.
 _v49_chart = main[main.index("static void paintFpsChart(HDC dc, const StatsGeom& sg)"):main.index("static StatsGeom computeStatsGeom()")]
 for token, msg in [
@@ -296,7 +329,7 @@ for token, msg in [
 ]:
     check(token in main or token in main[main.index("static void paintStatsChart"):main.index("static void paintLiveStats")], msg)
 check("paintStatsChart(dc, sg);" in main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")], "v4.9 live refresh does not redraw the strip chart")
-check("FillRect(dc, &cr, bg);" in main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")], "v4.9 live refresh does not clear chart block")
+check("FillRect(dc, &cr, panelBg);" in main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")], "v4.11 live refresh does not clear chart block to panel color")
 _live2 = main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")]
 check("InvalidateRect" not in _live2 and "paintMain" not in _live2, "v4.9 live refresh must not call InvalidateRect or paintMain")
 check("if (isButtonEnabled(BTN_START) && PtInRect(&g_rectStart, pt)) return BTN_START;" in main and "if (isButtonEnabled(BTN_STOP) && PtInRect(&g_rectStop, pt)) return BTN_STOP;" in main, "v4.9 transport hit test does not respect enabled slot")
@@ -313,17 +346,23 @@ for stale, msg in [
     check(stale not in main, msg)
 _v49_main = main[main.index("static void paintMain(HDC target, int w, int h) {"):main.index("// v4.4: 记录整窗 GDI+ 绘制耗时")]
 check(_v49_main.index("paintStatsCard(dc);") < _v49_main.index("paintLogCard(dc);") < _v49_main.index("drawButton(dc, g_rectStop"), "v4.9 rail order is not telemetry -> log -> footer")
-# v4.10: task sequence as three phase lanes (基础 01-03 / 压力 04-09 / 场景 10-15).
+# v4.10/v4.11: task sequence as three phase lanes (基础 01-03 / 压力 04-09 / 场景 10-15),
+# now drawn as a rounded task card with rounded phase lanes and rounded two-line step chips.
 _v410_strip = main[main.index("static void paintTaskStrip(HDC dc) {"):main.index("// v4.5: keep a single client-sized compatible bitmap")]
 for token, msg in [
     ("struct PhaseDef { const wchar_t* name; int first; int count; };", "v4.10 missing phase definition type"),
     ("{L\"基础\", 0, 3}", "v4.10 基础 lane definition missing"),
     ("{L\"压力\", 3, 6}", "v4.10 压力 lane definition missing"),
     ("{L\"场景\", 9, 6}", "v4.10 场景 lane definition missing"),
-    ("int lanesTop = headTop + headH + S(dense ? 4 : 5);", "v4.10 lanes top geometry missing"),
-    ("int laneTop = innerTop + (p * usable) / 3 + p * lw;", "v4.10 lane rows not distributed"),
-    ("int gutterW = S(dense ? 46 : 56);", "v4.10 phase gutter width missing"),
-    ("int cellW = (areaR - areaL - gapX * (count - 1)) / count;", "v4.10 per-lane cell width missing"),
+    ("fillRound(dc, sr, S(dense ? 17 : 20), C_PANEL, C_PANEL_EDGE);", "v4.11 rounded task card fill missing"),
+    ("int lanesTop = headTop + headH + S(dense ? 5 : 8);", "v4.11 lanes top geometry missing"),
+    ("int laneGap = S(dense ? 4 : 6);", "v4.11 lane gap missing"),
+    ("int laneH = (lanesBottom - lanesTop - laneGap * 2) / 3;", "v4.11 lane height distribution missing"),
+    ("int laneTop = lanesTop + p * (laneH + laneGap);", "v4.11 lane rows not distributed"),
+    ("int gutterW = S(dense ? 58 : 66);", "v4.11 phase gutter width missing"),
+    ("int cellW = (taskAreaR - taskAreaL - gapX * (count - 1)) / count;", "v4.11 per-lane cell width missing"),
+    ("fillRound(dc, laneRect, S(dense ? 12 : 13), C_INSET, C_INSET_EDGE);", "v4.11 rounded phase lane fill missing"),
+    ("fillRound(dc, tickR, S(2), C_ACCENT, C_ACCENT);", "v4.11 rounded phase accent tick missing"),
     ("int phaseSecs = 0;", "v4.10 phase seconds total missing"),
     ("swprintf_s(secText, L\"%ds\", phaseSecs);", "v4.10 phase seconds render missing"),
     ("const wchar_t* stateText = L\"待测\";", "v4.10 pending state word missing"),
@@ -334,22 +373,47 @@ for token, msg in [
     ("RECT l2 = {content.left, cy + line1H + lineGap, content.right, cy + textBlockH};", "v4.10 two-line step cell line 2 missing"),
     ("drawTextIn(dc, stateText, stateR, stateCol, g_fontMicroUI,", "v4.10 state word not drawn through micro UI font"),
     ("drawTextIn(dc, durText, durR, durCol, g_fontMicroMono,", "v4.10 per-task seconds not drawn"),
-    ("fillHairline(dc, gutterR, innerTop, gutterR + lw, innerBottom, C_MATRIX_LINE);", "v4.10 vertical gutter rule missing"),
+    ("fillRound(dc, cell, S(dense ? 8 : 9), chipFill, chipEdge);", "v4.11 rounded step chip fill missing"),
+    ("fillRound(dc, stripeR, S(2), stripeCol, stripeCol);", "v4.11 rounded left status pill missing"),
 ]:
     check(token in _v410_strip, msg)
 check("g_fontMicroUI = make(S(10), 600, L\"Microsoft YaHei UI\");" in main, "v4.10 micro UI font not created")
 check("g_fontMicroMono = make(S(10), 600, L\"Consolas\");" in main, "v4.10 micro mono font not created")
 check(main.count("DeleteObject(g_fontMicroUI)") >= 2 and main.count("DeleteObject(g_fontMicroMono)") >= 2, "v4.10 micro fonts not released")
 check("g_taskIndex == i;" in _v410_strip and "res.touched && res.passed" in _v410_strip, "v4.10 lane cells do not read task state")
-check("mixColor(C_BG, C_BLUE, 0.115f)" in _v410_strip, "v4.10 active cell tint missing")
-check("mixColor(C_BG, C_GREEN, 0.055f)" in _v410_strip, "v4.10 passed cell tint missing")
-check("mixColor(C_BG, C_RED, 0.075f)" in _v410_strip, "v4.10 failed cell tint missing")
+check("mixColor(C_INSET, C_BLUE, 0.145f)" in _v410_strip, "v4.11 active cell tint missing")
+check("mixColor(C_INSET, C_GREEN, 0.085f)" in _v410_strip, "v4.11 passed cell tint missing")
+check("mixColor(C_INSET, C_RED, 0.085f)" in _v410_strip, "v4.11 failed cell tint missing")
+check("fillHairline(dc, gutterR" not in _v410_strip, "v4.10 stale vertical gutter hairline still present")
+# v4.11 dedicated shell/button/viewport checks.
+for token, msg in [
+    ("int corner = S(primary ? (g_denseLayout ? 13 : 15) : (g_denseLayout ? 11 : 12));", "v4.11 pill button corner rule missing"),
+    ("fill = mixColor(mixColor(RGB(17, 29, 23), RGB(25, 39, 31), h), RGB(11, 20, 15), p);", "v4.11 quiet button idle/hover/press fill missing"),
+    ("border = mixColor(mixColor(RGB(34, 53, 43), RGB(76, 100, 84), h), C_INSET_EDGE, p);", "v4.11 quiet button border missing"),
+    ("g_stageCardRect = {leftL, mainTop, leftR, std::max(mainTop + S(80), taskTop - gapST)};", "v4.11 stage card geometry missing"),
+    ("g_headerRect = {outerX, outerTop, std::max(outerX + S(240), w - outerX), outerTop + headerH};", "v4.11 header card geometry missing"),
+    ("int scPadX = dense ? S(8) : S(10);", "v4.11 stage card padding missing"),
+    ("g_taskStripRect = {leftL, taskTop, leftR, mainBottom};", "v4.11 task card rect missing"),
+]:
+    check(token in main, msg)
+for token, msg in [
+    ("g_stageFrameRect.left + lw, g_stageFrameRect.top + lw,", "v4.11 stage viewport inset missing"),
+    ("int rr = std::max(2, S(dense ? 24 : 28));", "v4.11 rounded viewport radius missing"),
+    ("CreateRoundRectRgn(0, 0, rw + 1, rh + 1, rr, rr);", "v4.11 rounded viewport region creation missing"),
+    ("if (!SetWindowRgn(g_render, clip, TRUE)) DeleteObject(clip);", "v4.11 rounded viewport region fallback missing"),
+]:
+    check(token in main, msg)
 # v4.8/v4.9 README sync
-check("v4.10" in readme and "v4.9" in readme and "v4.8" in readme and "v4.7" in readme and "Test Bench" in readme, "README missing v4.10/v4.9/v4.8/v4.7 redesign summary")
+check("v4.11" in readme and "v4.10" in readme and "v4.9" in readme and "v4.8" in readme and "v4.7" in readme and "Test Bench" in readme, "README missing v4.11/v4.10/v4.9/v4.8/v4.7 redesign summary")
 check("单面板" in readme and "满幅遥测栏" in readme and "扁平 5×3" in readme, "README missing v4.8 single-panel design notes")
 check("computeStatsGeom" in readme and "主 FPS" in readme and "脉冲波形" in readme, "README missing v4.8 stats/idle design notes")
 check("遥测读数表" in readme and "帧率记录" in readme and "传输栏" in readme, "README missing v4.9 info panel design notes")
 check("三阶段程序带" in readme and "基础" in readme and "双行步骤单元" in readme, "README missing v4.10 task sequence design notes")
+check("软仪器台" in readme and "悬浮圆角卡片壳体" in readme and "C_PANEL" in readme and "圆角步骤芯片" in readme, "README missing v4.11 soft-instrument design notes")
+check("CreateRoundRectRgn" in readme and "SetWindowRgn" in readme and "圆角视口" in readme, "README missing v4.11 rounded viewport notes")
+check("v411-normal-running" in readme and "v411-dense-running" in readme, "README missing v4.11 previews")
+for pv in ["design-preview/redesign-v411.html", "design-preview/v411-normal-running.png", "design-preview/v411-normal-worst.png", "design-preview/v411-normal-zero.png", "design-preview/v411-dense-running.png", "design-preview/v411-dense-worst.png", "design-preview/v411-dense-zero.png"]:
+    check((ROOT / pv).exists(), "v4.11 preview artifact missing: " + pv)
 check("硬折行" in readme or "贪心逐字符折行" in readme, "README missing v4.7 long-token log wrap note")
 check("design-preview" in readme and "未获明确授权前不编译" in readme, "README missing preview/authorization boundary")
 
@@ -380,7 +444,7 @@ check("kTotalGuardSeconds = 240.0" in main, "main.cpp guard is not 240s")
 check("totalTaskSeconds()" in main, "main.cpp does not compute total task seconds")
 check("约 63 秒" not in main, "main.cpp still contains hardcoded 63 秒")
 check("kTestTaskCount] = " not in main and "g_taskResults[16]" in main, "task result array not expanded")
-check("int taskH = dense ? S(138) : S(164);" in main, "task strip height not updated for v4.10 lanes")
+check("int taskH = dense ? S(163) : S(204);" in main, "task card height not updated for v4.11 shells")
 for ps, inc in [
     ("g_psRaymarch", "shaders_ps_raymarch.h"),
     ("g_psOcean", "shaders_ps_ocean.h"),
@@ -460,4 +524,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.10 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.11 source checks passed")

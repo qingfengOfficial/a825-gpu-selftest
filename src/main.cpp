@@ -97,7 +97,7 @@ static const TestTaskDef kTestTasks[] = {
     {L"呈现检查", L"清屏 + Present(0,0) 冒烟检查",                         TK_CLEAR,    1,  0.5f, 2.0f,  false},
     {L"3D场景",   L"真 3D：64 实例化环面网格 / 顶点+索引+实例缓冲 / D24S8 深度缓冲 / 动态光照", TK_SCENE3D, 0, 1.0f, 12.0f, false},
     {L"循环稳定", L"3DMark 式 3D 场景 4 轮循环，帧率稳定性 ≥97% 通过",      TK_LOOPS,    0,  1.0f, 12.0f, false},
-    {L"自适变载", L"OCCT 式变载/瞬态切换 25→50→75→100→10→100%",           TK_ADAPTIVE, 24, 1.0f, 8.0f,  false},
+    {L"自适变载", L"OCCT 式 3D 实例数变载 16→32→48→64→6→64→6→64（每秒切换）", TK_ADAPTIVE, 64, 1.0f, 8.0f,  false},
     {L"显存校验", L"VRAM 1024×1024 图案回读逐像素校验",                    TK_VRAM,     0,  1.0f, 4.0f,  false},
     {L"缩放切换", L"离屏渲染区 100% ↔ 50% 切换 + PSCopy 拉伸",            TK_SCALING,  12, 1.0f, 3.0f,  true},
     {L"甜甜圈",   L"FurMark 式光线步进毛绒圆环单次烤机",                   TK_FUR,      0,  1.0f, 10.0f, false},
@@ -121,6 +121,8 @@ struct TaskResultInfo {
     int loopsDone;
     int vramPasses;
     int vramErrors;
+    double adaptBestFps;
+    double adaptWorstFps;
 };
 
 struct FrameCB {
@@ -235,6 +237,7 @@ static ID3D11DepthStencilView* g_dsv3d = nullptr;
 static ID3D11RasterizerState* g_rs3d = nullptr;
 static UINT g_indexCount3d = 0;
 static bool g_3dReady = false;
+static bool g_resGuardLogged = false;
 static ID3D11Buffer* g_cb = nullptr;
 static ID3D11Texture2D* g_vramTex = nullptr;
 static ID3D11RenderTargetView* g_vramRtv = nullptr;
@@ -275,8 +278,12 @@ static double g_loopStartT = 0.0;
 static unsigned long long g_loopStartFrames = 0;
 static double g_loopBest = 0.0;
 static double g_loopWorst = 1e9;
+static const int kAdaptLoadPct[8] = {25, 50, 75, 100, 10, 100, 10, 100};
 static int g_adaptSegment = -1;
+static int g_adaptInstances = (int)k3dInstances;
 static double g_adaptSegStartT = 0.0;
+static double g_adaptBestFps = 0.0;
+static double g_adaptWorstFps = 1e9;
 static unsigned long long g_adaptSegFrames = 0;
 static double g_vramLastPassT = -1.0;
 static int g_vramSeed = 0;
@@ -641,11 +648,11 @@ static HRESULT create3DResources() {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"INSTANCE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
-        {"INSTANCE", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
-        {"INSTANCE", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
-        {"INSTANCE", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1},
-        {"INSTANCE", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 64, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TEXCOORD", 5, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 64, D3D11_INPUT_PER_INSTANCE_DATA, 1},
     };
     hr = g_device->CreateInputLayout(elems, ARRAYSIZE(elems), g_VS3DShader, sizeof(g_VS3DShader), &g_il3d);
     if (FAILED(hr)) return hr;
@@ -984,7 +991,6 @@ static void resizeSwap(UINT w, UINT h) {
     if (w == g_backW && h == g_backH && g_rtv != nullptr) return;
     g_context->OMSetRenderTargets(0, nullptr, nullptr);
     if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
-    releaseDepth3D();
     g_context->Flush();
     HRESULT hr = g_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
     if (FAILED(hr)) {
@@ -1060,6 +1066,10 @@ static void resetStats() {
     g_loopBest = 0.0;
     g_loopWorst = 1e9;
     g_adaptSegment = -1;
+    g_adaptInstances = (int)k3dInstances;
+    g_adaptBestFps = 0.0;
+    g_adaptWorstFps = 1e9;
+    g_resGuardLogged = false;
     g_vramPasses = 0;
     g_vramErrors = 0;
     g_vramSeed = 0;
@@ -1082,9 +1092,9 @@ static void startTest() {
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
     logLine(L"=== 开始 GPU 压力测试 (v3.1) ===");
-    logf(L"[config] 模式=市面主流压力测试组合 (真3D场景 + FurMark式烤机 + 3DMark式循环稳定性 + OCCT式自适变载 + 显存校验) 任务数=%d 预计=61.0s 输出=%ux%u 同步=Present(0,0)",
+    logf(L"[config] 模式=市面主流压力测试组合 (真3D场景 + FurMark式烤机 + 3DMark式循环稳定性 + OCCT式3D变载 + 显存校验) 任务数=%d 预计=61.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, g_backW, g_backH);
-    logLine(L"[task] 计划: 1 呈现检查(2s) → 2 3D场景(真3D网格 64实例，12s) → 3 循环稳定(3D场景 4轮×3s，≥97%通过，12s) → 4 自适变载(OCCT式，8s) → 5 显存校验(4s) → 6 缩放切换(3s) → 7 甜甜圈(FurMark式，10s) → 8 持续烤机(10s)");
+    logLine(L"[task] 计划: 1 呈现检查(2s) → 2 3D场景(真3D网格 64实例，12s) → 3 循环稳定(3D场景 4轮×3s，≥97%通过，12s) → 4 自适变载(OCCT式3D实例数，8s) → 5 显存校验(4s) → 6 缩放切换(3s) → 7 甜甜圈(FurMark式，10s) → 8 持续烤机(10s)");
     logLine(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（120s 总时长保护）");
     flushLogFile();
     beginTask(0);
@@ -1135,8 +1145,11 @@ static void beginTask(int idx) {
     g_loopBest = 0.0;
     g_loopWorst = 1e9;
     g_adaptSegment = -1;
+    g_adaptInstances = (int)k3dInstances;
     g_adaptSegStartT = now;
     g_adaptSegFrames = 0;
+    g_adaptBestFps = 0.0;
+    g_adaptWorstFps = 1e9;
     g_vramLastPassT = -1.0;
     g_vramSeed = 0;
     g_vramPasses = 0;
@@ -1156,8 +1169,17 @@ static void beginTask(int idx) {
     wchar_t buf[128];
     swprintf_s(buf, L"运行中 · 任务 %d/%d %s", idx + 1, kTestTaskCount, d.name);
     updateHeader(buf);
-    logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，渲染区=%ux%u",
-         idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_renderW, g_renderH);
+    bool direct3D = (d.kind == TK_SCENE3D || d.kind == TK_LOOPS || d.kind == TK_ADAPTIVE);
+    if (direct3D) {
+        logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (3D 直绘+深度缓冲)",
+             idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
+    } else if (d.kind == TK_VRAM) {
+        logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (1024×1024 离屏校验)",
+             idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
+    } else {
+        logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，渲染区=%ux%u",
+             idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_renderW, g_renderH);
+    }
     if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
 
@@ -1178,6 +1200,19 @@ static void completeTask(bool aborted) {
     r.loopsDone = g_loopIndex;
     r.vramPasses = g_vramPasses;
     r.vramErrors = g_vramErrors;
+    if (d.kind == TK_ADAPTIVE && g_adaptSegment >= 0 && g_adaptSegment < 8 && g_adaptSegFrames > 0) {
+        double sd = nowSec() - g_adaptSegStartT;
+        if (sd < 0.05) sd = 0.05;
+        double segFps = (double)g_adaptSegFrames / sd;
+        if (segFps > g_adaptBestFps) g_adaptBestFps = segFps;
+        if (segFps < g_adaptWorstFps) g_adaptWorstFps = segFps;
+        logf(L"[adaptive] 段 %d 负载=%d%% 实例=%d 结束: %.2fs 帧数=%llu 平均FPS=%.2f",
+             g_adaptSegment + 1, kAdaptLoadPct[g_adaptSegment], g_adaptInstances, sd,
+             (unsigned long long)g_adaptSegFrames, segFps);
+        g_adaptSegFrames = 0;
+    }
+    r.adaptBestFps = g_adaptBestFps;
+    r.adaptWorstFps = (g_adaptWorstFps > 1e8) ? 0.0 : g_adaptWorstFps;
 
     bool ok = !aborted && g_taskFrames > 0 && g_d3dOk;
     if (d.kind == TK_LOOPS) {
@@ -1198,6 +1233,10 @@ static void completeTask(bool aborted) {
         logf(L"[result] %d/%d %s %s: 校验=%d 次 错误像素=%d 时长=%.2fs",
              g_taskIndex + 1, kTestTaskCount, d.name, ok ? L"通过" : (aborted ? L"中止" : L"未通过"),
              r.vramPasses, r.vramErrors, dur);
+    } else if (d.kind == TK_ADAPTIVE) {
+        logf(L"[result] %d/%d %s %s: 变载段=%d 最高段FPS=%.2f 最低段FPS=%.2f 时长=%.2fs 帧数=%llu",
+             g_taskIndex + 1, kTestTaskCount, d.name, ok ? L"通过" : (aborted ? L"中止" : L"未通过"),
+             g_adaptSegment + 1, r.adaptBestFps, r.adaptWorstFps, dur, r.frames);
     } else if (ok) {
         logf(L"[result] %d/%d %s 通过: %.2fs 帧数=%llu 平均FPS=%.2f 平均帧耗时=%.2f ms 最大=%.2f ms",
              g_taskIndex + 1, kTestTaskCount, d.name, dur, r.frames, r.avgFps, r.avgMs, r.maxMs);
@@ -1225,12 +1264,19 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     double dur = nowSec() - g_testStart;
 
     double stability = -1.0, bestLoop = 0.0, worstLoop = 0.0;
+    double adaptBest = 0.0, adaptWorst = 0.0;
+    bool hasAdapt = false;
     int vramPasses = 0, vramErrors = 0;
     for (int i = 0; i < kTestTaskCount; ++i) {
         if (g_taskResults[i].kind == TK_LOOPS && g_taskResults[i].touched) {
             stability = g_taskResults[i].stability;
             bestLoop = g_taskResults[i].bestLoopFps;
             worstLoop = g_taskResults[i].worstLoopFps;
+        }
+        if (g_taskResults[i].kind == TK_ADAPTIVE && g_taskResults[i].touched) {
+            hasAdapt = true;
+            adaptBest = g_taskResults[i].adaptBestFps;
+            adaptWorst = g_taskResults[i].adaptWorstFps;
         }
         if (g_taskResults[i].kind == TK_VRAM && g_taskResults[i].touched) {
             vramPasses = g_taskResults[i].vramPasses;
@@ -1252,6 +1298,10 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     if (stability >= 0.0) {
         logf(L"[summary] 帧率稳定性=%.2f%% (最佳循环 %.2f FPS / 最差循环 %.2f FPS，3DMark 式 ≥97%% 为通过)",
              stability, bestLoop, worstLoop);
+    }
+    if (hasAdapt) {
+        logf(L"[summary] 3D 自适变载: 最高段 FPS=%.2f 最低段 FPS=%.2f (OCCT 式变载/瞬态切换)",
+             adaptBest, adaptWorst);
     }
     if (vramPasses > 0 || vramErrors > 0) {
         logf(L"[summary] 显存校验: 通过=%d 次 错误像素=%d (逐像素回读比对)",
@@ -1336,7 +1386,7 @@ static void update3DScene(double now) {
     float camA = 0.22f * sinf(t * 0.22f);
     float ex = sinf(camA) * 10.8f;
     float ey = 2.8f + 0.7f * sinf(t * 0.35f);
-    float ez = cosf(camA) * 10.8f;
+    float ez = -cosf(camA) * 10.8f;
     Mat4 view = matLookAtLH(ex, ey, ez, 0.0f, 0.0f, 0.0f);
     Mat4 proj = matPerspectiveLH(0.8726646f, aspect, 0.1f, 80.0f);
     Mat4 vp = matMul(view, proj);
@@ -1374,7 +1424,7 @@ static void update3DScene(double now) {
         Scene3DCB cb = {};
         memcpy(cb.viewProj, vp.m, sizeof(vp.m));
         cb.camPos[0] = ex; cb.camPos[1] = ey; cb.camPos[2] = ez; cb.camPos[3] = 1.0f;
-        float lx = 0.45f, ly = 0.80f, lz = 0.40f;
+        float lx = -0.35f, ly = 0.78f, lz = -0.52f;
         float ll = sqrtf(lx * lx + ly * ly + lz * lz);
         cb.lightDir[0] = lx / ll; cb.lightDir[1] = ly / ll; cb.lightDir[2] = lz / ll; cb.lightDir[3] = 0.0f;
         cb.params[0] = t; cb.params[1] = aspect; cb.params[2] = 1.0f; cb.params[3] = 0.0f;
@@ -1383,7 +1433,9 @@ static void update3DScene(double now) {
     }
 }
 
-static HRESULT render3DScene(double now) {
+static HRESULT render3DScene(double now, int instanceCount) {
+    if (instanceCount < 1) instanceCount = 1;
+    if (instanceCount > (int)k3dInstances) instanceCount = (int)k3dInstances;
     update3DScene(now);
     const float bg[4] = {0.015f, 0.022f, 0.038f, 1.0f};
     D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)g_backW, (float)g_backH, 0.0f, 1.0f};
@@ -1403,8 +1455,8 @@ static HRESULT render3DScene(double now) {
     g_context->VSSetConstantBuffers(1, 1, &g_cb3d);
     g_context->PSSetConstantBuffers(1, 1, &g_cb3d);
     g_context->RSSetState(g_rs3d);
-    if (g_fractalFirst) logLine(L"[stage] 首帧: 提交 3D 场景 DrawIndexedInstanced(64 实例 × 9216 三角形)…");
-    g_context->DrawIndexedInstanced(g_indexCount3d, k3dInstances, 0, 0, 0);
+    if (g_fractalFirst) logf(L"[stage] 首帧: 提交 3D 场景 DrawIndexedInstanced(%u 实例 × %u 三角形)…", (unsigned)instanceCount, g_indexCount3d / 3);
+    g_context->DrawIndexedInstanced(g_indexCount3d, (UINT)instanceCount, 0, 0, 0);
     if (g_fractalFirst) logLine(L"[stage] 首帧: 3D 场景 Draw 已提交，调用 Present(0,0)…");
     HRESULT hr = g_swap->Present(0, 0);
     // Leave 2D fullscreen tasks with a clean input-assembler / rasterizer state.
@@ -1421,10 +1473,19 @@ static HRESULT render3DScene(double now) {
 }
 
 static void renderFrame() {
-    if (!g_d3dOk || !g_running || !g_device || !g_context || !g_swap || !g_rtv ||
-        !g_offRtv || !g_offSrv || !g_psCopy || !g_samp || !g_psFur || !g_psPattern) return;
-    if (!g_3dReady || !g_vs3d || !g_ps3d || !g_il3d || !g_vb3d || !g_ib3d || !g_inst3d ||
-        !g_cb3d || !g_dsv3d || !g_rs3d) return;
+    if (!g_running) return;
+    bool baseOk = g_d3dOk && g_device && g_context && g_swap && g_rtv &&
+                  g_offRtv && g_offSrv && g_psCopy && g_samp && g_psFur && g_psPattern;
+    bool res3dOk = g_3dReady && g_vs3d && g_ps3d && g_il3d && g_vb3d && g_ib3d && g_inst3d &&
+                   g_cb3d && g_dsv3d && g_rs3d;
+    if (!baseOk || !res3dOk) {
+        if (!g_resGuardLogged) {
+            g_resGuardLogged = true;
+            logLine(L"[error] 渲染资源不完整（3D 深度/缓冲或离屏目标丢失，可能 resize 失败），自动中止测试");
+        }
+        finishAllTests(true, true);
+        return;
+    }
     if (g_renderW == 0 || g_renderH == 0) return;
     if (!g_taskActive || g_taskIndex < 0 || g_taskIndex >= kTestTaskCount) return;
 
@@ -1462,9 +1523,8 @@ static void renderFrame() {
     g_prevFrameTime = now;
     g_havePrev = true;
 
-    // OCCT-style adaptive load: a new iteration count every second.
+    // OCCT-style adaptive 3D load: change the instanced mesh count every second.
     if (g_curKind == TK_ADAPTIVE) {
-        static const int kLoadPct[8] = {25, 50, 75, 100, 10, 100, 10, 100};
         int seg = (int)((now - g_taskStartT) / 1.0);
         if (seg < 0) seg = 0;
         if (seg > 7) seg = 7;
@@ -1473,18 +1533,22 @@ static void renderFrame() {
                 double sd = now - g_adaptSegStartT;
                 if (sd < 0.05) sd = 0.05;
                 double segFps = (double)g_adaptSegFrames / sd;
-                logf(L"[adaptive] 段 %d 负载=%d%% 迭代=%d 结束: %.2fs 帧数=%llu 平均FPS=%.2f",
-                     g_adaptSegment + 1, kLoadPct[g_adaptSegment], g_iterations, sd,
+                if (segFps > g_adaptBestFps) g_adaptBestFps = segFps;
+                if (segFps < g_adaptWorstFps) g_adaptWorstFps = segFps;
+                logf(L"[adaptive] 段 %d 负载=%d%% 实例=%d 结束: %.2fs 帧数=%llu 平均FPS=%.2f",
+                     g_adaptSegment + 1, kAdaptLoadPct[g_adaptSegment], g_adaptInstances, sd,
                      (unsigned long long)g_adaptSegFrames, segFps);
             }
             g_adaptSegment = seg;
             g_adaptSegStartT = now;
             g_adaptSegFrames = 0;
-            int base = cur.iterations > 0 ? cur.iterations : 24;
-            int it = (int)((double)base * (double)kLoadPct[seg] / 100.0 + 0.5);
-            if (it < 1) it = 1;
-            g_iterations = it;
-            logf(L"[adaptive] 段 %d 负载=%d%% 迭代=%d 开始", seg + 1, kLoadPct[seg], g_iterations);
+            int base = cur.iterations > 0 ? cur.iterations : (int)k3dInstances;
+            int inst = (int)((double)base * (double)kAdaptLoadPct[seg] / 100.0 + 0.5);
+            if (inst < 1) inst = 1;
+            if (inst > (int)k3dInstances) inst = (int)k3dInstances;
+            g_adaptInstances = inst;
+            g_iterations = inst;
+            logf(L"[adaptive] 段 %d 负载=%d%% 实例=%d 开始", seg + 1, kAdaptLoadPct[seg], g_adaptInstances);
         }
     }
 
@@ -1494,8 +1558,8 @@ static void renderFrame() {
         g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_context->ClearRenderTargetView(g_rtv, clearColor);
         hr = g_swap->Present(0, 0);
-    } else if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS) {
-        hr = render3DScene(now);
+    } else if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS || g_curKind == TK_ADAPTIVE) {
+        hr = render3DScene(now, g_adaptInstances);
     } else if (g_curKind == TK_VRAM) {
         if (g_vramReady && g_vramTex && g_vramRtv && g_vramSrv && g_vramStaging) {
             double elapsedTask = now - g_taskStartT;
@@ -1666,10 +1730,16 @@ static void renderFrame() {
         double winSec = after - g_windowStart;
         double fps = (double)g_windowFrames / winSec;
         double avg = g_windowSumMs / (double)g_windowFrames;
-        logf(L"[stat] t=%.1fs task=%d/%d fps=%.1f avg=%.2fms min=%.2fms max=%.2fms frames=%llu iter=%d res=%ux%u out=%ux%u",
+        wchar_t modeInfo[48];
+        if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS || g_curKind == TK_ADAPTIVE) {
+            swprintf_s(modeInfo, L"mode=3D inst=%d", g_adaptInstances);
+        } else {
+            swprintf_s(modeInfo, L"iter=%d", g_iterations);
+        }
+        logf(L"[stat] t=%.1fs task=%d/%d fps=%.1f avg=%.2fms min=%.2fms max=%.2fms frames=%llu %s res=%ux%u out=%ux%u",
              after - g_testStart, g_taskIndex + 1, kTestTaskCount, fps, avg,
              g_windowMinMs, g_windowMaxMs, (unsigned long long)g_windowFrames,
-             g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+             modeInfo, g_renderW, g_renderH, g_backW, g_backH);
         g_statFps = fps;
         g_statAvgMs = avg;
         g_statMaxMs = g_windowMaxMs;
@@ -2379,6 +2449,8 @@ static void paintMain(HDC target, int w, int h) {
     if (g_d3dOk) {
         if (g_running && (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS)) {
             swprintf_s(info, L"3D 场景 %u 实例 · 输出 %ux%u", k3dInstances, g_backW, g_backH);
+        } else if (g_running && g_curKind == TK_ADAPTIVE) {
+            swprintf_s(info, L"3D 变载 %d 实例 · 输出 %ux%u", g_adaptInstances, g_backW, g_backH);
         } else if (g_running && (g_curKind == TK_FUR || g_curKind == TK_SUSTAINED)) {
             swprintf_s(info, L"毛绒圆环 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
         } else if (g_running && g_curKind == TK_VRAM) {
@@ -2539,9 +2611,14 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
             drawTextIn(dc, L"压力测试通过", t1, C_GREEN, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else if (anyTouched && !g_running) {
-            wchar_t subText[96];
-            swprintf_s(subText, L"已完成 %d/%d 项 · 可重新运行或查看日志中的结论", done, total);
-            drawTextIn(dc, L"压力测试未通过/中止", t1, C_AMBER, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            wchar_t subText[128];
+            if (done >= total) {
+                swprintf_s(subText, L"通过 %d/%d 项 · 点击「开始测试」重新运行", g_testPassed, total);
+                drawTextIn(dc, L"压力测试未通过", t1, C_RED, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else {
+                swprintf_s(subText, L"已完成 %d/%d 项 · 点击「开始测试」重新运行", done, total);
+                drawTextIn(dc, L"压力测试已中止", t1, C_AMBER, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
             drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
             wchar_t subText[128];

@@ -181,11 +181,11 @@ struct VS3DIn
 
 struct VS3DInst
 {
-    float4 w0 : INSTANCE0;
-    float4 w1 : INSTANCE1;
-    float4 w2 : INSTANCE2;
-    float4 w3 : INSTANCE3;
-    float4 color : INSTANCE4;
+    float4 w0 : TEXCOORD1;
+    float4 w1 : TEXCOORD2;
+    float4 w2 : TEXCOORD3;
+    float4 w3 : TEXCOORD4;
+    float4 color : TEXCOORD5;
 };
 
 struct PS3DIn

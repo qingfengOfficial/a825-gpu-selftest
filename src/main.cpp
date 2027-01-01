@@ -226,8 +226,9 @@ static void logLine(const std::wstring& msg) {
     g_allLog += line;
     g_allLog += L"\r\n";
     if (g_logFile != INVALID_HANDLE_VALUE) {
+        // 逐行 WriteFile 已进入系统缓存，其他程序可立即读到；不要每行 FlushFileBuffers：
+        // 在 PocketNT / 移动存储上强制落盘会阻塞 150~300ms，污染每秒统计的 max 帧耗时。
         writeUtf8(g_logFile, line + L"\r\n");
-        FlushFileBuffers(g_logFile);
     }
     if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
@@ -239,6 +240,10 @@ static void logf(const wchar_t* fmt, ...) {
     _vsnwprintf_s(buf, _countof(buf), _TRUNCATE, fmt, ap);
     va_end(ap);
     logLine(buf);
+}
+
+static void flushLogFile() {
+    if (g_logFile != INVALID_HANDLE_VALUE) FlushFileBuffers(g_logFile);
 }
 
 static bool openLogFile() {
@@ -577,10 +582,11 @@ static void startTest() {
     g_running = true;
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_stage = 0;
-    logLine(L"=== 开始 GPU 渲染自测 (v1.5) ===");
+    logLine(L"=== 开始 GPU 渲染自测 (v1.6) ===");
     logf(L"[config] 迭代=%d 渲染区=%ux%u 输出=%ux%u 同步=Present(0,0) 渲染目标=BGRA8",
          g_iterations, g_renderW, g_renderH, g_backW, g_backH);
     logLine(L"[stage] 1/2 将先做清屏 + Present(0,0) 检查，再做分形 shader 渲染");
+    flushLogFile();
     updateHeader(L"运行中 · 阶段 1/2 清屏检查");
 }
 
@@ -603,6 +609,7 @@ static void stopTest() {
         logLine(L"[summary] 未记录到有效帧");
         g_statFrames = g_frames;
     }
+    flushLogFile();
     updateHeader(L"已停止 · 可重新开始测试");
     if (g_render) InvalidateRect(g_render, nullptr, FALSE);
 }
@@ -741,6 +748,8 @@ static void renderFrame() {
     if (firstFrame) {
         logf(L"[stage] 2/2 首帧完成: Present=%s 首帧总耗时=%.2f ms (含首次管线编译)",
              formatHr(hr).c_str(), (after - frameStart) * 1000.0);
+        // 首帧含管线编译，已单独报告；从首帧结束起算后续帧间隔，避免污染第一秒 max。
+        g_prevFrameTime = after;
     }
     if (g_windowFrames > 0 && (after - g_windowStart) >= 1.0) {
         double winSec = after - g_windowStart;
@@ -1889,7 +1898,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v1.5",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v1.6",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -1915,7 +1924,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v1.5 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v1.6 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

@@ -1,8 +1,14 @@
-# A825 GPU 渲染自测 v1.5（Windows ARM64）
+# A825 GPU 渲染自测 v1.6（Windows ARM64）
 
 用于在 PocketNT（Windows ARM 环境）或 Windows 11 ARM 电脑上自测 D3D11 GPU 渲染性能并输出日志。
 
 ## 版本修改
+
+### v1.6 修复日志刷盘污染帧耗时
+- v1.5 真机日志（Turnip Adreno 825 / PocketNT）确认渲染、resize、首帧 20.98ms、每秒 `[stat]` 与 `[summary]` 均正常；但几乎每秒都出现 150~336ms 的孤立长帧，48.9s 处还有一次 1.8s 卡顿。
+- 根因：`logLine` 每写一行就调用 `FlushFileBuffers`，每秒的 `[stat]` 与首帧的 4 条 `[stage]` 都会强制等待存储落盘，在 PocketNT/移动存储上阻塞 100~300ms，恰好被计入下一帧的帧间隔，导致 `max` 和平均 FPS 被日志 I/O 污染。
+- 修复：逐行 `WriteFile` 保留（系统缓存立即可读），移除每行强制 `FlushFileBuffers`，只在开始测试、停止测试（写入 summary 后）和应用退出时刷盘；`[stat]` 与首帧 `[stage]` 不再阻塞渲染循环。
+- 统计口径：首帧含管线编译，耗时已单独记录；首帧结束后才重新起算后续帧间隔，避免管线编译混入第一秒的 `max`。
 
 ### v1.5 视觉与信息层级完善
 - 全部圆角卡片、按钮、胶囊与焦点环改用 GDI+ 抗锯齿路径绘制，圆角边缘在高分屏下更平滑；新增顶部细分隔线。

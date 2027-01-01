@@ -564,6 +564,7 @@ static void startTest() {
     }
     resetStats();
     g_running = true;
+    if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_stage = 0;
     logLine(L"=== 开始 GPU 渲染自测 (v1.4) ===");
     logf(L"[config] 迭代=%d 渲染区=%ux%u 输出=%ux%u 同步=Present(0,0) 渲染目标=BGRA8",
@@ -575,6 +576,7 @@ static void startTest() {
 static void stopTest() {
     if (!g_running) return;
     g_running = false;
+    if (g_showFocus && g_focusButton == BTN_STOP) g_focusButton = BTN_START;
     g_pressedButton = BTN_NONE;
     double dur = nowSec() - g_testStart;
     if (g_totalFrames > 0 && dur > 0) {
@@ -849,7 +851,7 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     fillRound(dc, r, S(10), fill, border);
 
     // Keyboard focus ring: visible only when the user navigates with Tab.
-    if (g_showFocus && g_focusButton == id) {
+    if (enabled && g_showFocus && g_focusButton == id) {
         HPEN ringPen = CreatePen(PS_SOLID, std::max(1, S(2)), RGB(230, 240, 250));
         HGDIOBJ oldRingPen = SelectObject(dc, ringPen);
         HGDIOBJ oldRingBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -998,9 +1000,10 @@ static COLORREF logLineColor(const std::wstring& s) {
 static void paintLogCard(HDC dc) {
     fillRound(dc, g_logCard, S(14), C_CARD, C_CARD_BORDER);
     int pad = S(12);
-    RECT titleR = {g_logCard.left + pad, g_logCard.top + S(8), g_logCard.right - pad, g_logCard.top + S(34)};
+    RECT titleR = {g_logCard.left + pad, g_logCard.top + S(8), g_logCard.left + pad + S(112), g_logCard.top + S(34)};
     drawTextIn(dc, L"运行日志", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    drawTextIn(dc, L"实时写入 .log · Ctrl+C 复制", titleR, C_MUTED, g_fontSmall,
+    RECT metaR = {titleR.right + S(8), g_logCard.top + S(8), g_logCard.right - pad, g_logCard.top + S(34)};
+    drawTextIn(dc, L"实时写入 .log · Ctrl+C 复制", metaR, C_MUTED, g_fontSmall,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int lineY = g_logCard.top + S(39);
     fillHairline(dc, g_logCard.left + pad, lineY, g_logCard.right - pad, lineY + std::max(1, S(1)),
@@ -1155,8 +1158,10 @@ static void paintMain(HDC target, int w, int h) {
     // ----- Canvas card -----
     fillRound(dc, g_canvasCard, S(14), C_CARD, C_CARD_BORDER);
     RECT capR = {g_canvasCard.left + S(16), g_canvasCard.top + S(8),
-                 g_canvasCard.right - S(16), g_canvasCard.top + S(38)};
+                 g_canvasCard.left + S(128), g_canvasCard.top + S(38)};
     drawTextIn(dc, L"实时渲染预览", capR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT infoR = {capR.right + S(8), g_canvasCard.top + S(8),
+                  g_canvasCard.right - S(16), g_canvasCard.top + S(38)};
     wchar_t info[128];
     if (g_d3dOk) {
         swprintf_s(info, L"%d 次迭代 · 渲染区 %ux%u · 输出 %ux%u",
@@ -1164,7 +1169,7 @@ static void paintMain(HDC target, int w, int h) {
     } else {
         swprintf_s(info, L"等待 D3D11 初始化");
     }
-    drawTextIn(dc, info, capR, C_MUTED, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    drawTextIn(dc, info, infoR, C_MUTED, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     // ----- Right column -----
     paintStatsCard(dc);
@@ -1172,7 +1177,7 @@ static void paintMain(HDC target, int w, int h) {
     drawButton(dc, g_rectStart, L"开始测试", BTN_START, true);
     drawButton(dc, g_rectStop, L"停止测试", BTN_STOP, false);
     drawButton(dc, g_rectCopy, L"复制日志", BTN_COPY, false);
-    drawButton(dc, g_rectOpen, L"打开日志文件夹", BTN_OPEN, false);
+    drawButton(dc, g_rectOpen, L"打开目录", BTN_OPEN, false);
 
     fillRound(dc, g_statusRect, S(10), RGB(15, 22, 31), C_CARD_BORDER);
     {
@@ -1435,8 +1440,18 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-            mmi->ptMinTrackSize.x = S(960);
-            mmi->ptMinTrackSize.y = S(640);
+            int minW = S(960);
+            int minH = S(640);
+            MONITORINFO mi = {sizeof(mi)};
+            if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) &&
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                int workW = mi.rcWork.right - mi.rcWork.left;
+                int workH = mi.rcWork.bottom - mi.rcWork.top;
+                minW = std::min(minW, std::max(480, workW - 16));
+                minH = std::min(minH, std::max(360, workH - 16));
+            }
+            mmi->ptMinTrackSize.x = minW;
+            mmi->ptMinTrackSize.y = minH;
             return 0;
         }
         case WM_ERASEBKGND:

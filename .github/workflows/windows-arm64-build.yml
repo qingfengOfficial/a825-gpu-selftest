@@ -1,0 +1,75 @@
+name: Build A825 GPU SelfTest (Windows ARM64)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compile embedded HLSL shaders with fxc
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found in Windows SDK" }
+          Write-Host "Using fxc: $($fxc.FullName)"
+          & $fxc.FullName /nologo /T vs_5_0 /E VSMain /Fh src\shaders_vs.h /Vn g_VSShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Vertex shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSMain /Fh src\shaders_ps.h /Vn g_PSShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Pixel shader compile failed" }
+          Get-Item src\shaders_vs.h, src\shaders_ps.h | Select-Object Name, Length
+
+      - name: Configure CMake (ARM64)
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A ARM64
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+
+      - name: Build Release
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+          Get-ChildItem build\Release | Select-Object Name, Length
+
+      - name: Verify PE machine is ARM64
+        shell: pwsh
+        run: |
+          $path = "build\Release\A825GpuSelfTest.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($path)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          Write-Host ("PE machine: 0x{0:X4}" -f $machine)
+          if ($machine -ne 0xAA64) { throw "Not ARM64 PE: $machine" }
+          Write-Host ("ARM64 OK, size={0}" -f $bytes.Length)
+
+      - name: Package artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\Release\A825GpuSelfTest.exe dist\A825GpuSelfTest.exe
+          Copy-Item README.md dist\README.md
+          Compress-Archive -Force -Path dist\A825GpuSelfTest.exe, dist\README.md -DestinationPath dist\A825GpuSelfTest-win-arm64.zip
+          $exeHash = (Get-FileHash dist\A825GpuSelfTest.exe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash dist\A825GpuSelfTest-win-arm64.zip -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  A825GpuSelfTest-win-arm64.zip" | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          "$exeHash  A825GpuSelfTest.exe" | Add-Content dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: A825GpuSelfTest-win-arm64
+          path: dist/*
+          if-no-files-found: error

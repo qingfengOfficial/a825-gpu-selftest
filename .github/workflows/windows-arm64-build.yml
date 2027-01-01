@@ -29,38 +29,34 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Pixel shader compile failed" }
           Get-Item src\shaders_vs.h, src\shaders_ps.h | Select-Object Name, Length
 
-      - name: Debug toolchain
+      - name: Configure and build ARM64 (MSVC x64_arm64 + Ninja)
         shell: pwsh
         run: |
-          Write-Host "=== VS dirs ==="
-          Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -ErrorAction SilentlyContinue | Select-Object FullName
-          Get-ChildItem "C:\Program Files (x86)\Microsoft Visual Studio" -ErrorAction SilentlyContinue | Select-Object FullName
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          if (Test-Path $vswhere) { & $vswhere -all -products * -format text }
-          Write-Host "=== where tools ==="
-          Get-Command cl,clang-cl,clang,clang++,lld-link,llvm-lib,cmake,ninja,msbuild -ErrorAction SilentlyContinue | Select-Object Name, Source | Format-Table -AutoSize
-          Write-Host "=== LLVM ==="
-          Get-ChildItem "C:\Program Files\LLVM\bin" -ErrorAction SilentlyContinue | Select-Object -First 5 Name
-          Write-Host "=== SDK libs ==="
-          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Lib" -ErrorAction SilentlyContinue | Select-Object Name
-
-      - name: Configure CMake (ARM64)
-        shell: pwsh
-        run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A ARM64
-          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-
-      - name: Build Release
-        shell: pwsh
-        run: |
-          cmake --build build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
-          Get-ChildItem build\Release | Select-Object Name, Length
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          Write-Host "VS path: $vsPath"
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvarsall.bat not found: $vcvars" }
+          $bat = @"
+          @echo off
+          call "$vcvars" x64_arm64
+          if errorlevel 1 exit /b 1
+          where cl
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if errorlevel 1 exit /b 1
+          cmake --build build
+          if errorlevel 1 exit /b 1
+          "@
+          Set-Content -Path build_arm64.bat -Value $bat -Encoding ascii
+          cmd /c build_arm64.bat
+          if ($LASTEXITCODE -ne 0) { throw "ARM64 build failed" }
+          Get-ChildItem build | Select-Object Name, Length
 
       - name: Verify PE machine is ARM64
         shell: pwsh
         run: |
-          $path = "build\Release\A825GpuSelfTest.exe"
+          $path = "build\A825GpuSelfTest.exe"
+          if (-not (Test-Path $path)) { throw "exe not found: $path" }
           $bytes = [System.IO.File]::ReadAllBytes($path)
           $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
           $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
@@ -72,7 +68,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build\Release\A825GpuSelfTest.exe dist\A825GpuSelfTest.exe
+          Copy-Item build\A825GpuSelfTest.exe dist\A825GpuSelfTest.exe
           Copy-Item README.md dist\README.md
           Compress-Archive -Force -Path dist\A825GpuSelfTest.exe, dist\README.md -DestinationPath dist\A825GpuSelfTest-win-arm64.zip
           $exeHash = (Get-FileHash dist\A825GpuSelfTest.exe -Algorithm SHA256).Hash.ToLower()

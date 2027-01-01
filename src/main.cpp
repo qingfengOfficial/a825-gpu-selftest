@@ -1,3 +1,10 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
+
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
@@ -9,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "shaders_vs.h"
 #include "shaders_ps.h"
@@ -20,14 +28,29 @@
 static const wchar_t* kMainClass = L"A825GpuSelfTestMain";
 static const wchar_t* kRenderClass = L"A825RenderChild";
 
-enum ControlId : int {
-    IDC_RENDER = 100,
-    IDC_HEADER = 101,
-    IDC_LOG = 102,
-    IDC_START = 103,
-    IDC_STOP = 104,
-    IDC_COPY = 105,
-    IDC_OPEN = 106
+// ---------------- Theme ----------------
+static const COLORREF C_BG = RGB(9, 13, 19);
+static const COLORREF C_CARD = RGB(15, 22, 31);
+static const COLORREF C_CARD_BORDER = RGB(27, 39, 54);
+static const COLORREF C_TILE = RGB(11, 17, 25);
+static const COLORREF C_TILE_BORDER = RGB(24, 35, 49);
+static const COLORREF C_TEXT = RGB(232, 239, 248);
+static const COLORREF C_MUTED = RGB(136, 152, 173);
+static const COLORREF C_DIM = RGB(82, 98, 118);
+static const COLORREF C_ACCENT = RGB(47, 129, 247);
+static const COLORREF C_ACCENT_HOT = RGB(77, 148, 255);
+static const COLORREF C_ACCENT_PRESS = RGB(30, 98, 201);
+static const COLORREF C_GREEN = RGB(63, 185, 80);
+static const COLORREF C_RED = RGB(248, 81, 73);
+static const COLORREF C_AMBER = RGB(210, 153, 34);
+static const COLORREF C_BLUE = RGB(88, 166, 255);
+
+enum ButtonId : int {
+    BTN_NONE = 0,
+    BTN_START = 1,
+    BTN_STOP = 2,
+    BTN_COPY = 3,
+    BTN_OPEN = 4
 };
 
 struct FrameCB {
@@ -41,17 +64,49 @@ static_assert(sizeof(FrameCB) == 16, "FrameCB must be 16 bytes");
 static HINSTANCE g_inst = nullptr;
 static HWND g_main = nullptr;
 static HWND g_render = nullptr;
-static HWND g_header = nullptr;
-static HWND g_log = nullptr;
-static HWND g_btnStart = nullptr;
-static HWND g_btnStop = nullptr;
-static HWND g_btnCopy = nullptr;
-static HWND g_btnOpen = nullptr;
 
-static HFONT g_fontUi = nullptr;
+static HFONT g_fontTitle = nullptr;
+static HFONT g_fontSubtitle = nullptr;
+static HFONT g_fontCardTitle = nullptr;
+static HFONT g_fontStatLabel = nullptr;
+static HFONT g_fontStatValue = nullptr;
+static HFONT g_fontButton = nullptr;
+static HFONT g_fontSmall = nullptr;
 static HFONT g_fontMono = nullptr;
-static HBRUSH g_brushPanel = nullptr;
-static HBRUSH g_brushEdit = nullptr;
+static HFONT g_fontIdleTitle = nullptr;
+static HFONT g_fontLogo = nullptr;
+
+static HCURSOR g_cursorHand = nullptr;
+static float g_scale = 1.0f;
+
+static RECT g_canvasCard = {};
+static RECT g_renderRect = {};
+static RECT g_statsCard = {};
+static RECT g_rectStart = {};
+static RECT g_rectStop = {};
+static RECT g_rectCopy = {};
+static RECT g_rectOpen = {};
+static RECT g_statusRect = {};
+static RECT g_logCard = {};
+static RECT g_logBodyRect = {};
+
+static int g_hotButton = BTN_NONE;
+static int g_pressedButton = BTN_NONE;
+static bool g_trackingMouse = false;
+static int g_logScroll = 0;
+static int g_logContentH = 0;
+static int g_logViewH = 0;
+static bool g_logFollow = true;
+static std::wstring g_statusText = L"正在初始化…";
+static std::wstring g_toastText;
+static ULONGLONG g_toastUntil = 0;
+
+static double g_statFps = 0.0;
+static double g_statAvgMs = 0.0;
+static double g_statMaxMs = 0.0;
+static uint64_t g_statFrames = 0;
+
+static bool g_initAttempted = false;
 
 static ID3D11Device* g_device = nullptr;
 static ID3D11DeviceContext* g_context = nullptr;
@@ -63,11 +118,14 @@ static ID3D11Buffer* g_cb = nullptr;
 
 static bool g_d3dOk = false;
 static bool g_running = false;
+static UINT g_backW = 0;
+static UINT g_backH = 0;
 static UINT g_renderW = 0;
 static UINT g_renderH = 0;
-static UINT g_layoutRenderW = 0;
-static UINT g_layoutRenderH = 0;
-static int g_iterations = 32;
+static int g_iterations = 12;
+static int g_stage = 0;
+static const UINT kMaxRenderW = 960;
+static const UINT kMaxRenderH = 540;
 static D3D_FEATURE_LEVEL g_featureLevel = (D3D_FEATURE_LEVEL)0;
 static std::wstring g_adapterDesc = L"(未初始化)";
 static std::wstring g_driverType = L"-";
@@ -90,6 +148,11 @@ static uint64_t g_totalFrames = 0;
 static double g_totalSumMs = 0.0;
 static double g_totalMinMs = 1e9;
 static double g_totalMaxMs = 0.0;
+
+// ---------------- Small helpers ----------------
+static int S(int v) {
+    return (int)((float)v * g_scale + 0.5f);
+}
 
 static double nowSec() {
     LARGE_INTEGER c;
@@ -119,14 +182,6 @@ static std::wstring timestamp() {
     return buf;
 }
 
-static std::wstring shortTime() {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    wchar_t buf[32];
-    swprintf_s(buf, L"%02d:%02d:%02d.%03d", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-    return buf;
-}
-
 static void writeUtf8(HANDLE h, const std::wstring& text) {
     if (h == INVALID_HANDLE_VALUE || text.empty()) return;
     int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0, nullptr, nullptr);
@@ -135,15 +190,6 @@ static void writeUtf8(HANDLE h, const std::wstring& text) {
     WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), &utf8[0], need, nullptr, nullptr);
     DWORD written = 0;
     WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
-}
-
-static void appendEditText(const std::wstring& text) {
-    if (!g_log) return;
-    int len = GetWindowTextLengthW(g_log);
-    SendMessageW(g_log, EM_SETSEL, len, len);
-    std::wstring withCrlf = text;
-    withCrlf += L"\r\n";
-    SendMessageW(g_log, EM_REPLACESEL, FALSE, (LPARAM)withCrlf.c_str());
 }
 
 static void logLine(const std::wstring& msg) {
@@ -158,7 +204,7 @@ static void logLine(const std::wstring& msg) {
         writeUtf8(g_logFile, line + L"\r\n");
         FlushFileBuffers(g_logFile);
     }
-    appendEditText(line);
+    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void logf(const wchar_t* fmt, ...) {
@@ -229,11 +275,20 @@ static const wchar_t* featureLevelName(D3D_FEATURE_LEVEL fl) {
 }
 
 static void updateHeader(const std::wstring& state) {
-    if (!g_header) return;
-    std::wstring text = L"Adapter: " + g_adapterDesc + L"  [" + g_driverType + L"]\n" + state;
-    SetWindowTextW(g_header, text.c_str());
+    g_statusText = state;
+    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
 
+static void showToast(const std::wstring& text) {
+    g_toastText = text;
+    g_toastUntil = GetTickCount64() + 1800;
+    if (g_main) {
+        SetTimer(g_main, 1, 1800, nullptr);
+        InvalidateRect(g_main, nullptr, FALSE);
+    }
+}
+
+// ---------------- D3D11 ----------------
 static void cleanupD3D() {
     g_d3dOk = false;
     if (g_context) g_context->ClearState();
@@ -256,11 +311,24 @@ static HRESULT createRenderTarget() {
     return hr;
 }
 
+static void updateRenderSize() {
+    UINT bw = std::max<UINT>(1, g_backW);
+    UINT bh = std::max<UINT>(1, g_backH);
+    double scale = std::min(1.0, std::min((double)kMaxRenderW / (double)bw,
+                                          (double)kMaxRenderH / (double)bh));
+    g_renderW = std::max<UINT>(1, (UINT)(bw * scale));
+    g_renderH = std::max<UINT>(1, (UINT)(bh * scale));
+}
+
 static bool initD3D(HWND hwnd) {
+    g_initAttempted = true;
     RECT rc;
     GetClientRect(hwnd, &rc);
     UINT w = (UINT)std::max<LONG>(1, rc.right - rc.left);
     UINT h = (UINT)std::max<LONG>(1, rc.bottom - rc.top);
+    g_backW = w;
+    g_backH = h;
+    updateRenderSize();
 
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 1;
@@ -303,7 +371,6 @@ static bool initD3D(HWND hwnd) {
     g_renderW = w;
     g_renderH = h;
 
-    // Adapter info
     IDXGIDevice* dxgiDev = nullptr;
     if (SUCCEEDED(g_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev))) {
         IDXGIAdapter* adapter = nullptr;
@@ -323,8 +390,10 @@ static bool initD3D(HWND hwnd) {
         dxgiDev->Release();
     }
     if (g_adapterDesc.empty()) g_adapterDesc = L"(未知)";
-    logf(L"[d3d] DriverType=%s FeatureLevel=%s (0x%X) SwapChain=%ux%u fmt=BGRA8 discard",
-         g_driverType.c_str(), featureLevelName(g_featureLevel), (unsigned)g_featureLevel, w, h);
+    updateRenderSize();
+    logf(L"[d3d] DriverType=%s FeatureLevel=%s (0x%X) SwapChain=%ux%u fmt=BGRA8 discard 渲染区=%ux%u (上限%ux%u)",
+         g_driverType.c_str(), featureLevelName(g_featureLevel), (unsigned)g_featureLevel,
+         g_backW, g_backH, g_renderW, g_renderH, kMaxRenderW, kMaxRenderH);
 
     hr = g_device->CreateVertexShader(g_VSShader, sizeof(g_VSShader), nullptr, &g_vs);
     if (FAILED(hr)) {
@@ -361,13 +430,12 @@ static bool initD3D(HWND hwnd) {
     logf(L"[d3d] Shader 字节码: VS=%zu bytes PS=%zu bytes, 迭代=%d",
          sizeof(g_VSShader), sizeof(g_PSShader), g_iterations);
     g_d3dOk = true;
-    updateHeader(L"状态: 就绪");
     return true;
 }
 
 static void resizeSwap(UINT w, UINT h) {
     if (!g_d3dOk || !g_swap || !g_context || w == 0 || h == 0) return;
-    if (w == g_renderW && h == g_renderH && g_rtv != nullptr) return;
+    if (w == g_backW && h == g_backH && g_rtv != nullptr) return;
     g_context->OMSetRenderTargets(0, nullptr, nullptr);
     if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
     g_context->Flush();
@@ -376,14 +444,16 @@ static void resizeSwap(UINT w, UINT h) {
         logf(L"[d3d] ResizeBuffers(%ux%u) 失败: %s", w, h, formatHr(hr).c_str());
         return;
     }
-    g_renderW = w;
-    g_renderH = h;
+    g_backW = w;
+    g_backH = h;
+    updateRenderSize();
     hr = createRenderTarget();
     if (FAILED(hr)) {
         logf(L"[d3d] resize 后创建 RTV 失败: %s", formatHr(hr).c_str());
         return;
     }
-    g_havePrev = false; // 避免把 resize 间隔计入帧耗时
+    g_havePrev = false;
+    logf(L"[d3d] ResizeBuffers 完成: 输出=%ux%u 渲染区=%ux%u", g_backW, g_backH, g_renderW, g_renderH);
 }
 
 static void resetStats() {
@@ -400,39 +470,49 @@ static void resetStats() {
     g_totalSumMs = 0;
     g_totalMinMs = 1e9;
     g_totalMaxMs = 0;
+    g_statFps = 0;
+    g_statAvgMs = 0;
+    g_statMaxMs = 0;
+    g_statFrames = 0;
 }
 
 static void startTest() {
     if (g_running) return;
     if (!g_d3dOk) {
         logLine(L"[app] D3D11 未初始化成功，无法开始测试（详见上方错误）");
+        updateHeader(L"初始化失败 · 查看运行日志");
         return;
     }
     resetStats();
     g_running = true;
-    EnableWindow(g_btnStart, FALSE);
-    EnableWindow(g_btnStop, TRUE);
-    logLine(L"=== 开始 GPU 渲染自测 ===");
-    logf(L"[config] 迭代=%d 分辨率=%ux%u 同步=Present(1,0) 渲染目标=BGRA8",
-         g_iterations, g_renderW, g_renderH);
-    updateHeader(L"状态: 运行中 (等待首帧…)");
+    g_stage = 0;
+    logLine(L"=== 开始 GPU 渲染自测 (v1.2 安全模式) ===");
+    logf(L"[config] 迭代=%d 渲染区=%ux%u 输出=%ux%u 同步=Present(0,0) 渲染目标=BGRA8",
+         g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+    logLine(L"[stage] 1/2 将先做清屏 + Present(0,0) 检查，再做分形 shader 渲染");
+    updateHeader(L"运行中 · 阶段 1/2 清屏 + Present 检查");
 }
 
 static void stopTest() {
     if (!g_running) return;
     g_running = false;
+    g_pressedButton = BTN_NONE;
     double dur = nowSec() - g_testStart;
     if (g_totalFrames > 0 && dur > 0) {
         double avg = g_totalSumMs / (double)g_totalFrames;
         double fps = (double)g_totalFrames / dur;
         logf(L"[summary] 帧数=%llu 时长=%.2fs 平均FPS=%.2f 平均帧耗时=%.2f ms 最小=%.2f ms 最大=%.2f ms",
              (unsigned long long)g_totalFrames, dur, fps, avg, g_totalMinMs, g_totalMaxMs);
+        g_statFps = fps;
+        g_statAvgMs = avg;
+        g_statMaxMs = g_totalMaxMs;
+        g_statFrames = g_frames;
     } else {
         logLine(L"[summary] 未记录到有效帧");
+        g_statFrames = g_frames;
     }
-    EnableWindow(g_btnStart, TRUE);
-    EnableWindow(g_btnStop, FALSE);
-    updateHeader(L"状态: 已停止");
+    updateHeader(L"已停止 · 可重新开始测试");
+    if (g_render) InvalidateRect(g_render, nullptr, FALSE);
 }
 
 static void handleDeviceLost(HRESULT hr) {
@@ -443,16 +523,41 @@ static void handleDeviceLost(HRESULT hr) {
     }
     stopTest();
     g_d3dOk = false;
-    EnableWindow(g_btnStart, FALSE);
-    updateHeader(L"状态: 设备错误/丢失，可重启应用重试（详见日志）");
+    updateHeader(L"设备错误/丢失 · 请重启应用重试");
+    if (g_render) InvalidateRect(g_render, nullptr, FALSE);
 }
 
 static void renderFrame() {
     if (!g_d3dOk || !g_running || !g_device || !g_context || !g_swap || !g_rtv) return;
     if (g_renderW == 0 || g_renderH == 0) return;
 
+    const float clearColor[4] = {0.04f, 0.05f, 0.08f, 1.0f};
+
+    if (g_stage == 0) {
+        logLine(L"[stage] 1/2 清屏并调用 Present(0,0)…");
+        g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+        g_context->ClearRenderTargetView(g_rtv, clearColor);
+        logLine(L"[stage] 清屏已提交，等待 Present(0,0) 返回…");
+        HRESULT phr = g_swap->Present(0, 0);
+        logf(L"[stage] 1/2 Present 返回: %s", formatHr(phr).c_str());
+        if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
+            handleDeviceLost(phr);
+            return;
+        }
+        if (FAILED(phr)) {
+            logf(L"[error] Present(0,0) 失败: %s", formatHr(phr).c_str());
+            stopTest();
+            return;
+        }
+        g_stage = 1;
+        logLine(L"[stage] 2/2 开始分形 shader 渲染（渲染区上限 960x540）");
+        updateHeader(L"运行中 · 分形 shader 渲染");
+        return;
+    }
+
     double now = nowSec();
-    if (g_frames == 0) {
+    bool firstFrame = (g_frames == 0);
+    if (firstFrame) {
         g_testStart = now;
         g_windowStart = now;
         g_prevFrameTime = now;
@@ -495,15 +600,16 @@ static void renderFrame() {
     g_context->RSSetViewports(1, &vp);
     g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
 
-    const float clearColor[4] = {0.04f, 0.05f, 0.08f, 1.0f};
     g_context->ClearRenderTargetView(g_rtv, clearColor);
     g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_context->VSSetShader(g_vs, nullptr, 0);
     g_context->PSSetShader(g_ps, nullptr, 0);
     g_context->PSSetConstantBuffers(0, 1, &g_cb);
+    if (firstFrame) logLine(L"[stage] 2/2 首帧: 提交 Draw(3)…");
     g_context->Draw(3, 0);
+    if (firstFrame) logLine(L"[stage] 2/2 首帧: Draw 已提交，调用 Present(0,0)…");
 
-    HRESULT hr = g_swap->Present(1, 0);
+    HRESULT hr = g_swap->Present(0, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         handleDeviceLost(hr);
         return;
@@ -515,17 +621,22 @@ static void renderFrame() {
     }
 
     double after = nowSec();
+    if (firstFrame) {
+        logf(L"[stage] 2/2 首帧完成: Present=%s 首帧总耗时=%.2f ms (含首次管线编译)",
+             formatHr(hr).c_str(), (after - now) * 1000.0);
+    }
     if (g_windowFrames > 0 && (after - g_windowStart) >= 1.0) {
         double winSec = after - g_windowStart;
         double fps = (double)g_windowFrames / winSec;
         double avg = g_windowSumMs / (double)g_windowFrames;
-        logf(L"[stat] t=%.1fs fps=%.1f avg=%.2fms min=%.2fms max=%.2fms frames=%llu iter=%d res=%ux%u",
+        logf(L"[stat] t=%.1fs fps=%.1f avg=%.2fms min=%.2fms max=%.2fms frames=%llu iter=%d res=%ux%u out=%ux%u",
              after - g_testStart, fps, avg, g_windowMinMs, g_windowMaxMs,
-             (unsigned long long)g_windowFrames, g_iterations, g_renderW, g_renderH);
-        wchar_t buf[256];
-        swprintf_s(buf, L"状态: 运行中 | FPS %.1f | avg %.2f ms | max %.2f ms | 帧数 %llu",
-                   fps, avg, g_windowMaxMs, (unsigned long long)g_frames);
-        updateHeader(buf);
+             (unsigned long long)g_windowFrames, g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+        g_statFps = fps;
+        g_statAvgMs = avg;
+        g_statMaxMs = g_windowMaxMs;
+        g_statFrames = g_frames;
+        InvalidateRect(g_main, nullptr, FALSE);
         g_windowStart = after;
         g_windowFrames = 0;
         g_windowSumMs = 0;
@@ -534,132 +645,596 @@ static void renderFrame() {
     }
 }
 
-static void layoutControls(int w, int h) {
-    if (!g_render) return;
-    int panelW = 360;
-    if (w < 700) panelW = std::max(240, w / 3);
-    int renderW = std::max(1, w - panelW);
-    MoveWindow(g_render, 0, 0, renderW, h, TRUE);
-    g_layoutRenderW = (UINT)renderW;
-    g_layoutRenderH = (UINT)std::max(1, h);
-
-    int x = renderW + 12;
-    int pw = std::max(120, w - x - 12);
-    int y = 10;
-    MoveWindow(g_header, x, y, pw, 56, TRUE);
-    y += 64;
-    int bottomArea = 92;
-    int logH = std::max(80, h - y - bottomArea);
-    MoveWindow(g_log, x, y, pw, logH, TRUE);
-    int row1 = h - 84;
-    int row2 = h - 44;
-    int half = (pw - 8) / 2;
-    MoveWindow(g_btnStart, x, row1, half, 34, TRUE);
-    MoveWindow(g_btnStop, x + half + 8, row1, half, 34, TRUE);
-    MoveWindow(g_btnCopy, x, row2, half, 34, TRUE);
-    MoveWindow(g_btnOpen, x + half + 8, row2, half, 34, TRUE);
+// ---------------- UI painting ----------------
+static void recreateFonts() {
+    auto make = [](int px, int weight, const wchar_t* face) -> HFONT {
+        return CreateFontW(-std::max(1, px), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+    };
+    if (g_fontTitle) DeleteObject(g_fontTitle);
+    if (g_fontSubtitle) DeleteObject(g_fontSubtitle);
+    if (g_fontCardTitle) DeleteObject(g_fontCardTitle);
+    if (g_fontStatLabel) DeleteObject(g_fontStatLabel);
+    if (g_fontStatValue) DeleteObject(g_fontStatValue);
+    if (g_fontButton) DeleteObject(g_fontButton);
+    if (g_fontSmall) DeleteObject(g_fontSmall);
+    if (g_fontMono) DeleteObject(g_fontMono);
+    if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
+    if (g_fontLogo) DeleteObject(g_fontLogo);
+    g_fontTitle = make(S(27), 600, L"Microsoft YaHei UI");
+    g_fontSubtitle = make(S(13), 400, L"Microsoft YaHei UI");
+    g_fontCardTitle = make(S(14), 600, L"Microsoft YaHei UI");
+    g_fontStatLabel = make(S(11), 400, L"Microsoft YaHei UI");
+    g_fontStatValue = make(S(25), 700, L"Microsoft YaHei UI");
+    g_fontButton = make(S(14), 600, L"Microsoft YaHei UI");
+    g_fontSmall = make(S(12), 400, L"Microsoft YaHei UI");
+    g_fontMono = make(S(12), 400, L"Consolas");
+    g_fontIdleTitle = make(S(16), 600, L"Microsoft YaHei UI");
+    g_fontLogo = make(S(12), 700, L"Microsoft YaHei UI");
 }
 
-static void createControls(HWND hwnd) {
-    g_render = CreateWindowExW(0, kRenderClass, L"", WS_CHILD | WS_VISIBLE,
-                               0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_RENDER, g_inst, nullptr);
-    g_header = CreateWindowExW(0, L"STATIC", L"初始化中…",
-                               WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_HEADER, g_inst, nullptr);
-    g_log = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                            0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_LOG, g_inst, nullptr);
-    g_btnStart = CreateWindowExW(0, L"BUTTON", L"开始测试",
-                                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                 0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_START, g_inst, nullptr);
-    g_btnStop = CreateWindowExW(0, L"BUTTON", L"停止测试",
-                                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_STOP, g_inst, nullptr);
-    g_btnCopy = CreateWindowExW(0, L"BUTTON", L"复制日志",
-                                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_COPY, g_inst, nullptr);
-    g_btnOpen = CreateWindowExW(0, L"BUTTON", L"打开日志文件夹",
-                                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_OPEN, g_inst, nullptr);
+static void fillRound(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF border) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ oldB = SelectObject(dc, br);
+    HGDIOBJ oldP = SelectObject(dc, pen);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, oldP);
+    SelectObject(dc, oldB);
+    DeleteObject(pen);
+    DeleteObject(br);
+}
 
-    if (g_header) SendMessageW(g_header, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-    if (g_log) {
-        SendMessageW(g_log, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
-        SendMessageW(g_log, EM_SETLIMITTEXT, 0, 0);
+static void drawTextIn(HDC dc, const std::wstring& text, const RECT& r, COLORREF color, HFONT font, UINT fmt) {
+    HGDIOBJ old = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    RECT tr = r;
+    DrawTextW(dc, text.c_str(), (int)text.size(), &tr, fmt | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
+static bool isButtonEnabled(int id) {
+    switch (id) {
+        case BTN_START: return g_d3dOk && !g_running;
+        case BTN_STOP: return g_running;
+        case BTN_COPY: return !g_allLog.empty();
+        case BTN_OPEN: return !g_logDir.empty();
+        default: return false;
     }
-    if (g_btnStart) SendMessageW(g_btnStart, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-    if (g_btnStop) SendMessageW(g_btnStop, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-    if (g_btnCopy) SendMessageW(g_btnCopy, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-    if (g_btnOpen) SendMessageW(g_btnOpen, WM_SETFONT, (WPARAM)g_fontUi, TRUE);
-    EnableWindow(g_btnStop, FALSE);
+}
+
+static int hitButton(int x, int y) {
+    POINT pt = {x, y};
+    if (PtInRect(&g_rectStart, pt)) return BTN_START;
+    if (PtInRect(&g_rectStop, pt)) return BTN_STOP;
+    if (PtInRect(&g_rectCopy, pt)) return BTN_COPY;
+    if (PtInRect(&g_rectOpen, pt)) return BTN_OPEN;
+    return BTN_NONE;
+}
+
+static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool primary) {
+    bool enabled = isButtonEnabled(id);
+    bool hot = enabled && g_hotButton == id;
+    bool pressed = enabled && g_pressedButton == id;
+    COLORREF fill, border, fg;
+    if (!enabled) {
+        fill = RGB(16, 23, 32);
+        border = RGB(26, 36, 49);
+        fg = RGB(79, 93, 112);
+    } else if (primary) {
+        fill = pressed ? C_ACCENT_PRESS : (hot ? C_ACCENT_HOT : C_ACCENT);
+        border = fill;
+        fg = RGB(255, 255, 255);
+    } else if (id == BTN_STOP) {
+        fill = pressed ? RGB(58, 29, 33) : (hot ? RGB(48, 25, 28) : RGB(35, 20, 23));
+        border = g_running ? RGB(122, 48, 52) : RGB(42, 54, 69);
+        fg = g_running ? RGB(255, 156, 148) : C_TEXT;
+    } else {
+        fill = pressed ? RGB(20, 30, 42) : (hot ? RGB(24, 36, 50) : RGB(16, 24, 34));
+        border = hot ? RGB(58, 78, 102) : RGB(35, 48, 64);
+        fg = C_TEXT;
+    }
+    fillRound(dc, r, S(10), fill, border);
+    drawTextIn(dc, text, r, fg, g_fontButton, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+static COLORREF statusColor() {
+    if (g_statusText.find(L"错误") != std::wstring::npos ||
+        g_statusText.find(L"丢失") != std::wstring::npos ||
+        g_statusText.find(L"失败") != std::wstring::npos) return C_RED;
+    if (g_statusText.find(L"运行中") != std::wstring::npos) return C_GREEN;
+    if (g_statusText.find(L"停止") != std::wstring::npos) return C_AMBER;
+    return C_BLUE;
+}
+
+static void paintStatsCard(HDC dc) {
+    fillRound(dc, g_statsCard, S(14), C_CARD, C_CARD_BORDER);
+    int pad = S(14);
+    RECT titleR = {g_statsCard.left + pad, g_statsCard.top + S(8), g_statsCard.right - pad, g_statsCard.top + S(32)};
+    drawTextIn(dc, L"性能指标", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    std::wstring mark = g_running ? L"● 实时采样" : L"等待开始";
+    drawTextIn(dc, mark, titleR, g_running ? C_GREEN : C_MUTED, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    int top = g_statsCard.top + S(38);
+    int left = g_statsCard.left + pad;
+    int right = g_statsCard.right - pad;
+    int bottom = g_statsCard.bottom - S(12);
+    int gap = S(8);
+    int tw = (right - left - gap) / 2;
+    int th = (bottom - top - gap) / 2;
+    struct Stat { const wchar_t* label; std::wstring value; const wchar_t* unit; };
+    wchar_t b1[32], b2[32], b3[32], b4[32];
+    swprintf_s(b1, L"%.1f", g_statFps);
+    swprintf_s(b2, L"%.2f", g_statAvgMs);
+    swprintf_s(b3, L"%.2f", g_statMaxMs);
+    swprintf_s(b4, L"%llu", (unsigned long long)g_statFrames);
+    Stat stats[4] = {
+        {L"FPS", b1, L"帧/秒"},
+        {L"平均帧耗时", b2, L"ms"},
+        {L"最慢帧", b3, L"ms"},
+        {L"渲染帧数", b4, L"帧"}
+    };
+    for (int i = 0; i < 4; ++i) {
+        int cx = left + (i % 2) * (tw + gap);
+        int cy = top + (i / 2) * (th + gap);
+        RECT tile = {cx, cy, cx + tw, cy + th};
+        fillRound(dc, tile, S(9), C_TILE, C_TILE_BORDER);
+        RECT lr = {tile.left + S(10), tile.top + S(5), tile.right - S(8), tile.top + S(22)};
+        drawTextIn(dc, stats[i].label, lr, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT vr = {tile.left + S(10), tile.top + S(21), tile.right - S(8), tile.bottom - S(3)};
+        drawTextIn(dc, stats[i].value, vr, g_running ? C_TEXT : RGB(190, 202, 218),
+                   g_fontStatValue, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        // unit is drawn right-aligned on the label row so the value stays dominant
+        drawTextIn(dc, stats[i].unit, lr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+static void paintLogCard(HDC dc) {
+    fillRound(dc, g_logCard, S(14), C_CARD, C_CARD_BORDER);
+    int pad = S(12);
+    RECT titleR = {g_logCard.left + pad, g_logCard.top + S(8), g_logCard.right - pad, g_logCard.top + S(34)};
+    drawTextIn(dc, L"运行日志", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    drawTextIn(dc, L"同步写入 .log 文件", titleR, C_MUTED, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    RECT body = g_logBodyRect;
+    int viewW = std::max(1, (int)(body.right - body.left));
+    int viewH = std::max(1, (int)(body.bottom - body.top));
+    int textW = std::max(1, viewW - S(12));
+    g_logViewH = viewH;
+
+    int contentH = 0;
+    if (!g_allLog.empty()) {
+        HGDIOBJ old = SelectObject(dc, g_fontMono);
+        RECT mr = {0, 0, textW, 0};
+        DrawTextW(dc, g_allLog.c_str(), (int)g_allLog.size(), &mr,
+                  DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+        contentH = mr.bottom;
+        SelectObject(dc, old);
+    }
+    g_logContentH = contentH;
+    int maxScroll = std::max(0, contentH - viewH);
+    if (g_logFollow) g_logScroll = maxScroll;
+    if (g_logScroll < 0) g_logScroll = 0;
+    if (g_logScroll > maxScroll) g_logScroll = maxScroll;
+
+    int saved = SaveDC(dc);
+    IntersectClipRect(dc, body.left, body.top, body.right, body.bottom);
+    if (g_allLog.empty()) {
+        RECT er = {body.left, body.top, body.right, body.bottom};
+        drawTextIn(dc, L"暂无日志", er, C_DIM, g_fontMono, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        HGDIOBJ old = SelectObject(dc, g_fontMono);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(178, 194, 214));
+        RECT tr = {body.left, body.top - g_logScroll, body.left + textW, body.top - g_logScroll + contentH + S(8)};
+        DrawTextW(dc, g_allLog.c_str(), (int)g_allLog.size(), &tr,
+                  DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+        SelectObject(dc, old);
+    }
+    RestoreDC(dc, saved);
+
+    if (maxScroll > 0) {
+        int sx = body.right - S(5);
+        RECT track = {sx, body.top, sx + S(4), body.bottom};
+        fillRound(dc, track, S(2), RGB(18, 27, 38), RGB(18, 27, 38));
+        int thumbH = std::max(S(26), (int)((long long)viewH * viewH / std::max(1, contentH)));
+        int thumbY = body.top + (int)((long long)(viewH - thumbH) * g_logScroll / std::max(1, maxScroll));
+        RECT thumb = {sx, thumbY, sx + S(4), thumbY + thumbH};
+        fillRound(dc, thumb, S(2), RGB(62, 80, 104), RGB(62, 80, 104));
+    }
+}
+
+static void paintMain(HDC target, int w, int h) {
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bmp = CreateCompatibleBitmap(target, w, h);
+    HGDIOBJ oldBmp = SelectObject(dc, bmp);
+
+    HBRUSH bg = CreateSolidBrush(C_BG);
+    RECT full = {0, 0, w, h};
+    FillRect(dc, &full, bg);
+    DeleteObject(bg);
+
+    int M = S(22);
+    // ----- Header -----
+    RECT logo = {M, S(16), M + S(40), S(16) + S(40)};
+    fillRound(dc, logo, S(10), C_ACCENT, C_ACCENT);
+    drawTextIn(dc, L"A8", logo, RGB(255, 255, 255), g_fontLogo, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    RECT titleR = {M + S(54), S(10), w - M - S(120), S(40)};
+    drawTextIn(dc, L"A825 GPU 渲染自测", titleR, C_TEXT, g_fontTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT subR = {M + S(55), S(40), w - M - S(120), S(61)};
+    drawTextIn(dc, L"Adreno 825 · Windows ARM64 · D3D11 压力自测", subR, C_MUTED, g_fontSubtitle,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // Adapter pill
+    std::wstring adapter = g_adapterDesc.empty() ? L"GPU 初始化中…" : g_adapterDesc;
+    if (!g_initAttempted) adapter = L"GPU 初始化中…";
+    else if (!g_d3dOk && g_driverType == L"-") adapter = L"未检测到 GPU";
+    SIZE ts = {};
+    HGDIOBJ oldF = SelectObject(dc, g_fontSmall);
+    GetTextExtentPoint32W(dc, adapter.c_str(), (int)adapter.size(), &ts);
+    SelectObject(dc, oldF);
+    int pillW = std::min(S(340), std::max(S(150), (int)ts.cx + S(42)));
+    RECT pill = {w - M - pillW, S(19), w - M, S(19) + S(34)};
+    fillRound(dc, pill, S(17), RGB(16, 28, 43), RGB(35, 59, 86));
+    HBRUSH dotB = CreateSolidBrush((g_driverType.find(L"WARP") != std::wstring::npos) ? C_AMBER :
+                                  (g_d3dOk ? C_GREEN : C_DIM));
+    HGDIOBJ oldDot = SelectObject(dc, dotB);
+    Ellipse(dc, pill.left + S(12), pill.top + S(12), pill.left + S(22), pill.top + S(22));
+    SelectObject(dc, oldDot);
+    DeleteObject(dotB);
+    RECT pillText = {pill.left + S(28), pill.top, pill.right - S(10), pill.bottom};
+    drawTextIn(dc, adapter, pillText, RGB(190, 214, 240), g_fontSmall,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // ----- Canvas card -----
+    fillRound(dc, g_canvasCard, S(14), C_CARD, C_CARD_BORDER);
+    RECT capR = {g_canvasCard.left + S(16), g_canvasCard.top + S(8),
+                 g_canvasCard.right - S(16), g_canvasCard.top + S(38)};
+    drawTextIn(dc, L"实时渲染预览", capR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    wchar_t info[128];
+    if (g_d3dOk) {
+        swprintf_s(info, L"%d 次迭代 · 渲染区 %ux%u · 输出 %ux%u",
+                   g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+    } else {
+        swprintf_s(info, L"等待 D3D11 初始化");
+    }
+    drawTextIn(dc, info, capR, C_MUTED, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // ----- Right column -----
+    paintStatsCard(dc);
+
+    drawButton(dc, g_rectStart, L"开始测试", BTN_START, true);
+    drawButton(dc, g_rectStop, L"停止测试", BTN_STOP, false);
+    drawButton(dc, g_rectCopy, L"复制日志", BTN_COPY, false);
+    drawButton(dc, g_rectOpen, L"打开日志文件夹", BTN_OPEN, false);
+
+    fillRound(dc, g_statusRect, S(10), RGB(15, 22, 31), C_CARD_BORDER);
+    {
+        HBRUSH db = CreateSolidBrush(statusColor());
+        HGDIOBJ od = SelectObject(dc, db);
+        int cy = (g_statusRect.top + g_statusRect.bottom) / 2;
+        int cx = g_statusRect.left + S(14);
+        Ellipse(dc, cx, cy - S(4), cx + S(8), cy + S(4));
+        SelectObject(dc, od);
+        DeleteObject(db);
+        RECT sr = {g_statusRect.left + S(28), g_statusRect.top, g_statusRect.right - S(10), g_statusRect.bottom};
+        drawTextIn(dc, g_statusText, sr, C_TEXT, g_fontSmall,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    paintLogCard(dc);
+
+    // Toast
+    if (!g_toastText.empty() && GetTickCount64() < g_toastUntil) {
+        HGDIOBJ old = SelectObject(dc, g_fontSmall);
+        SIZE ts2 = {};
+        GetTextExtentPoint32W(dc, g_toastText.c_str(), (int)g_toastText.size(), &ts2);
+        SelectObject(dc, old);
+        int tw = ts2.cx + S(28);
+        int th = S(32);
+        int tx = (w - tw) / 2;
+        int ty = h - S(28) - th;
+        RECT tr = {tx, ty, tx + tw, ty + th};
+        fillRound(dc, tr, S(16), RGB(28, 42, 60), RGB(56, 82, 116));
+        drawTextIn(dc, g_toastText, tr, C_TEXT, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+
+static void paintRenderIdle(HDC dc, const RECT& rc) {
+    HBRUSH bg = CreateSolidBrush(RGB(7, 11, 17));
+    FillRect(dc, &rc, bg);
+    DeleteObject(bg);
+
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    // subtle grid
+    HPEN gridPen = CreatePen(PS_SOLID, 1, RGB(15, 24, 35));
+    HGDIOBJ oldP = SelectObject(dc, gridPen);
+    for (int x = rc.left + S(32); x < rc.right; x += S(32)) {
+        MoveToEx(dc, x, rc.top, nullptr);
+        LineTo(dc, x, rc.bottom);
+    }
+    for (int y = rc.top + S(32); y < rc.bottom; y += S(32)) {
+        MoveToEx(dc, rc.left, y, nullptr);
+        LineTo(dc, rc.right, y);
+    }
+    SelectObject(dc, oldP);
+    DeleteObject(gridPen);
+
+    bool failed = g_initAttempted && !g_d3dOk;
+    int cx = rc.left + w / 2;
+    int cy = rc.top + h / 2;
+    int r = S(30);
+    if (!failed) {
+        RECT ring = {cx - r, cy - r - S(26), cx + r, cy + r - S(26)};
+        fillRound(dc, ring, r, RGB(13, 24, 38), RGB(38, 66, 95));
+        POINT tri[3] = {
+            {cx - S(7), ring.top + S(19)},
+            {cx - S(7), ring.bottom - S(19)},
+            {cx + S(12), (ring.top + ring.bottom) / 2}
+        };
+        HBRUSH tb = CreateSolidBrush(C_ACCENT);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        HGDIOBJ ob = SelectObject(dc, tb);
+        Polygon(dc, tri, 3);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(tb);
+    }
+    RECT t1 = {rc.left, cy + S(2), rc.right, cy + S(32)};
+    RECT t2 = {rc.left, cy + S(34), rc.right, cy + S(56)};
+    if (failed) {
+        drawTextIn(dc, L"D3D11 初始化失败", t1, C_RED, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, L"请查看右侧运行日志中的 [d3d] 错误信息", t2, C_MUTED, g_fontSmall,
+                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, L"点击右侧「开始测试」运行 GPU 压力自测", t2, C_MUTED, g_fontSmall,
+                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
+static void layoutControls(int w, int h) {
+    int M = S(22);
+    int contentTop = S(16) + S(64) + S(12);
+    int contentBottom = std::max(contentTop + S(200), h - M);
+
+    int sidebarW = std::min(S(390), std::max(S(300), w / 3));
+    if (w - 2 * M - sidebarW - S(16) < S(260)) {
+        sidebarW = std::max(S(240), w - 2 * M - S(16) - S(260));
+    }
+    int sidebarLeft = w - M - sidebarW;
+    int canvasRight = sidebarLeft - S(16);
+
+    g_canvasCard = {M, contentTop, canvasRight, contentBottom};
+    int pad = S(10);
+    g_renderRect = {g_canvasCard.left + pad, g_canvasCard.top + S(44),
+                    g_canvasCard.right - pad, g_canvasCard.bottom - pad};
+    if (g_render) {
+        MoveWindow(g_render, g_renderRect.left, g_renderRect.top,
+                   std::max(1, (int)(g_renderRect.right - g_renderRect.left)),
+                   std::max(1, (int)(g_renderRect.bottom - g_renderRect.top)), TRUE);
+    }
+
+    int y = contentTop;
+    int statsH = S(176);
+    if (contentBottom - y < S(430)) statsH = S(150);
+    g_statsCard = {sidebarLeft, y, w - M, y + statsH};
+    y += statsH + S(10);
+
+    int gap = S(10);
+    int half = (sidebarW - gap) / 2;
+    int btnH = S(46);
+    g_rectStart = {sidebarLeft, y, sidebarLeft + half, y + btnH};
+    g_rectStop = {sidebarLeft + half + gap, y, w - M, y + btnH};
+    y += btnH + S(9);
+
+    int smallH = S(36);
+    g_rectCopy = {sidebarLeft, y, sidebarLeft + half, y + smallH};
+    g_rectOpen = {sidebarLeft + half + gap, y, w - M, y + smallH};
+    y += smallH + S(9);
+
+    int statusH = S(34);
+    g_statusRect = {sidebarLeft, y, w - M, y + statusH};
+    y += statusH + S(10);
+
+    g_logCard = {sidebarLeft, y, w - M, contentBottom};
+    int lpad = S(12);
+    g_logBodyRect = {sidebarLeft + lpad, y + S(38), w - M - lpad, contentBottom - S(10)};
+    if (g_logBodyRect.bottom <= g_logBodyRect.top) g_logBodyRect.bottom = g_logBodyRect.top + 1;
 }
 
 static void copyLogToClipboard() {
-    if (!OpenClipboard(g_main)) return;
+    if (!OpenClipboard(g_main)) {
+        showToast(L"无法打开剪贴板");
+        return;
+    }
     EmptyClipboard();
     size_t bytes = (g_allLog.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    bool ok = false;
     if (hMem) {
         void* p = GlobalLock(hMem);
         if (p) {
             memcpy(p, g_allLog.c_str(), bytes);
             GlobalUnlock(hMem);
-            SetClipboardData(CF_UNICODETEXT, hMem);
-        } else {
-            GlobalFree(hMem);
+            ok = SetClipboardData(CF_UNICODETEXT, hMem) != nullptr;
         }
+        if (!ok) GlobalFree(hMem);
     }
     CloseClipboard();
+    showToast(ok ? L"日志已复制到剪贴板" : L"复制日志失败");
+}
+
+static void openLogFolder() {
+    if (g_logDir.empty()) {
+        showToast(L"日志目录尚未创建");
+        return;
+    }
+    ShellExecuteW(g_main, L"open", g_logDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    showToast(L"已打开日志文件夹");
+}
+
+static void activateButton(int id) {
+    switch (id) {
+        case BTN_START: startTest(); break;
+        case BTN_STOP: stopTest(); break;
+        case BTN_COPY: copyLogToClipboard(); break;
+        case BTN_OPEN: openLogFolder(); break;
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+
+static void handleKey(WPARAM vk) {
+    if (vk == VK_SPACE) {
+        if (g_running) stopTest();
+        else startTest();
+    } else if (vk == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        copyLogToClipboard();
+    }
 }
 
 static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE:
             g_main = hwnd;
-            createControls(hwnd);
             return 0;
         case WM_SIZE:
             if (wParam != SIZE_MINIMIZED) {
                 int w = LOWORD(lParam);
                 int h = HIWORD(lParam);
                 layoutControls(w, h);
-                if (g_d3dOk) resizeSwap(g_layoutRenderW, g_layoutRenderH);
+                if (g_d3dOk && g_render) {
+                    RECT rc;
+                    GetClientRect(g_render, &rc);
+                    resizeSwap((UINT)std::max<LONG>(1, rc.right - rc.left),
+                               (UINT)std::max<LONG>(1, rc.bottom - rc.top));
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-            mmi->ptMinTrackSize.x = 900;
-            mmi->ptMinTrackSize.y = 560;
+            mmi->ptMinTrackSize.x = S(900);
+            mmi->ptMinTrackSize.y = S(580);
             return 0;
         }
-        case WM_COMMAND:
-            switch (LOWORD(wParam)) {
-                case IDC_START: startTest(); return 0;
-                case IDC_STOP: stopTest(); return 0;
-                case IDC_COPY: copyLogToClipboard(); return 0;
-                case IDC_OPEN:
-                    if (!g_logDir.empty()) {
-                        ShellExecuteW(hwnd, L"open", g_logDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                    }
-                    return 0;
-            }
-            break;
-        case WM_CTLCOLORSTATIC: {
-            HDC hdc = (HDC)wParam;
-            HWND ctl = (HWND)lParam;
-            if (ctl == g_header) {
-                SetTextColor(hdc, RGB(230, 234, 242));
-                SetBkColor(hdc, RGB(22, 27, 36));
-                SetBkMode(hdc, TRANSPARENT);
-                return (LRESULT)g_brushPanel;
-            }
-            break;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+            if (w > 0 && h > 0) paintMain(dc, w, h);
+            EndPaint(hwnd, &ps);
+            return 0;
         }
-        case WM_CTLCOLOREDIT: {
-            HDC hdc = (HDC)wParam;
-            SetTextColor(hdc, RGB(225, 232, 244));
-            SetBkColor(hdc, RGB(13, 17, 23));
-            return (LRESULT)g_brushEdit;
+        case WM_MOUSEMOVE: {
+            int x = (int)(short)LOWORD(lParam);
+            int y = (int)(short)HIWORD(lParam);
+            int id = hitButton(x, y);
+            if (id != BTN_NONE && !isButtonEnabled(id)) id = BTN_NONE;
+            if (id != g_hotButton) {
+                g_hotButton = id;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (!g_trackingMouse) {
+                TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_trackingMouse = true;
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_trackingMouse = false;
+            if (g_hotButton != BTN_NONE) {
+                g_hotButton = BTN_NONE;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            int x = (int)(short)LOWORD(lParam);
+            int y = (int)(short)HIWORD(lParam);
+            int id = hitButton(x, y);
+            if (id != BTN_NONE && isButtonEnabled(id)) {
+                g_pressedButton = id;
+                SetFocus(hwnd);
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            int x = (int)(short)LOWORD(lParam);
+            int y = (int)(short)HIWORD(lParam);
+            int was = g_pressedButton;
+            if (was != BTN_NONE) {
+                ReleaseCapture();
+                g_pressedButton = BTN_NONE;
+                int id = hitButton(x, y);
+                if (id == was && isButtonEnabled(id)) activateButton(id);
+                else InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int maxScroll = std::max(0, g_logContentH - g_logViewH);
+            int step = S(44) * delta / WHEEL_DELTA;
+            g_logScroll -= step;
+            if (g_logScroll < 0) g_logScroll = 0;
+            if (g_logScroll > maxScroll) g_logScroll = maxScroll;
+            g_logFollow = (g_logScroll >= maxScroll);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT) {
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                int id = hitButton(pt.x, pt.y);
+                if (id != BTN_NONE && isButtonEnabled(id)) {
+                    SetCursor(g_cursorHand);
+                    return TRUE;
+                }
+            }
+            break;
+        case WM_KEYDOWN:
+            handleKey(wParam);
+            return 0;
+        case WM_TIMER:
+            if (wParam == 1) {
+                if (GetTickCount64() >= g_toastUntil) {
+                    g_toastText.clear();
+                    KillTimer(hwnd, 1);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        case WM_DPICHANGED: {
+            g_scale = (float)HIWORD(wParam) / 96.0f;
+            recreateFonts();
+            RECT* suggested = (RECT*)lParam;
+            if (suggested) {
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
         }
         case WM_DESTROY:
             g_running = false;
@@ -672,6 +1247,30 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 }
 
 static LRESULT CALLBACK renderWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (!g_running) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                if (rc.right > rc.left && rc.bottom > rc.top) paintRenderIdle(dc, rc);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_MOUSEWHEEL:
+            if (g_main) return SendMessageW(g_main, WM_MOUSEWHEEL, wParam, lParam);
+            break;
+        case WM_KEYDOWN:
+            handleKey(wParam);
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (g_main) SetFocus(g_main);
+            return 0;
+    }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
@@ -680,23 +1279,24 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     QueryPerformanceFrequency(&g_qpf);
     QueryPerformanceCounter(&g_qpf);
     g_inst = hInstance;
-    g_brushPanel = CreateSolidBrush(RGB(22, 27, 36));
-    g_brushEdit = CreateSolidBrush(RGB(13, 17, 23));
-    g_fontUi = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                           CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
-    g_fontMono = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
-    if (!g_fontUi) g_fontUi = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    if (!g_fontMono) g_fontMono = (HFONT)GetStockObject(ANSI_FIXED_FONT);
+    g_cursorHand = LoadCursorW(nullptr, IDC_HAND);
+
+    HDC screenDc = GetDC(nullptr);
+    if (screenDc) {
+        int dpi = GetDeviceCaps(screenDc, LOGPIXELSX);
+        if (dpi > 0) g_scale = (float)dpi / 96.0f;
+        ReleaseDC(nullptr, screenDc);
+    }
+    if (g_scale < 1.0f) g_scale = 1.0f;
+    if (g_scale > 3.0f) g_scale = 3.0f;
+    recreateFonts();
 
     WNDCLASSW wc = {};
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = mainWndProc;
     wc.hInstance = hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = g_brushPanel;
+    wc.hbrBackground = nullptr;
     wc.lpszClassName = kMainClass;
     if (!RegisterClassW(&wc)) return 1;
 
@@ -705,19 +1305,44 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     rwc.lpfnWndProc = renderWndProc;
     rwc.hInstance = hInstance;
     rwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    rwc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    rwc.hbrBackground = nullptr;
     rwc.lpszClassName = kRenderClass;
     if (!RegisterClassW(&rwc)) return 1;
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 · Windows ARM64",
+    RECT work = {0, 0, 1280, 820};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int workW = work.right - work.left;
+    int workH = work.bottom - work.top;
+    int winW = std::min(S(1270), (int)(workW * 0.94));
+    int winH = std::min(S(820), (int)(workH * 0.94));
+    if (winW < S(900)) winW = std::min(S(900), workW);
+    if (winH < S(580)) winH = std::min(S(580), workH);
+
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v1.2",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 1200, 760,
-                             nullptr, nullptr, hInstance, nullptr);
+                             work.left + (workW - winW) / 2,
+                             work.top + (workH - winH) / 2,
+                             winW, winH, nullptr, nullptr, hInstance, nullptr);
     if (!g_main) return 1;
+
+    // 深色标题栏（系统支持时启用，不支持则忽略）
+    typedef HRESULT(WINAPI* DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        auto setAttr = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (setAttr) {
+            BOOL dark = TRUE;
+            if (FAILED(setAttr(g_main, 20, &dark, sizeof(dark)))) setAttr(g_main, 19, &dark, sizeof(dark));
+        }
+        FreeLibrary(dwm);
+    }
+
+    g_render = CreateWindowExW(0, kRenderClass, L"", WS_CHILD | WS_VISIBLE,
+                               0, 0, 10, 10, g_main, nullptr, g_inst, nullptr);
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v1.0 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v1.2 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";
@@ -748,10 +1373,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (initD3D(g_render)) {
         logLine(L"[d3d] 初始化完成 ✓ 可点击「开始测试」");
+        updateHeader(L"就绪 · 点击「开始测试」");
     } else {
         logLine(L"[d3d] 初始化失败 ✗ 无法运行 GPU 自测（见上方错误）");
-        EnableWindow(g_btnStart, FALSE);
+        updateHeader(L"初始化失败 · 查看运行日志");
     }
+    InvalidateRect(g_main, nullptr, FALSE);
+    InvalidateRect(g_render, nullptr, FALSE);
 
     bool loop = true;
     while (loop) {
@@ -771,9 +1399,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     cleanupD3D();
     closeLogFile();
-    if (g_fontUi) DeleteObject(g_fontUi);
+    if (g_fontTitle) DeleteObject(g_fontTitle);
+    if (g_fontSubtitle) DeleteObject(g_fontSubtitle);
+    if (g_fontCardTitle) DeleteObject(g_fontCardTitle);
+    if (g_fontStatLabel) DeleteObject(g_fontStatLabel);
+    if (g_fontStatValue) DeleteObject(g_fontStatValue);
+    if (g_fontButton) DeleteObject(g_fontButton);
+    if (g_fontSmall) DeleteObject(g_fontSmall);
     if (g_fontMono) DeleteObject(g_fontMono);
-    if (g_brushPanel) DeleteObject(g_brushPanel);
-    if (g_brushEdit) DeleteObject(g_brushEdit);
+    if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
+    if (g_fontLogo) DeleteObject(g_fontLogo);
     return 0;
 }

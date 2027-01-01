@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.3 (self-developed GUI + 6 ported scenes + UI polish + dense layout + repaint isolation)."""
+"""Static acceptance checks for A825GpuSelfTest v4.4 (FeelCurve UI motion port + adaptive motion fallback + 6 ported scenes + dense layout + repaint isolation)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.3" in main, "main.cpp missing v4.3 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.3)" in main, "main.cpp missing v4.3 start log")
+check("A825 GPU 渲染自测 v4.4" in main, "main.cpp missing v4.4 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.4)" in main, "main.cpp missing v4.4 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.3.0.0"' in rc and '"ProductVersion", "4.3.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.3.0.0")
-check("FILEVERSION 4,3,0,0" in rc and "PRODUCTVERSION 4,3,0,0" in rc, "app.rc fixed FILEVERSION is not 4,3,0,0")
+check('"FileVersion", "4.4.0.0"' in rc and '"ProductVersion", "4.4.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.4.0.0")
+check("FILEVERSION 4,4,0,0" in rc and "PRODUCTVERSION 4,4,0,0" in rc, "app.rc fixed FILEVERSION is not 4,4,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -47,7 +47,8 @@ for token, msg in [
     ("L\"任务 %d / %d · 测量中\"", "main.cpp missing running task-strip meta text"),
     ("L\"测量中 · 每项结束后刷新界面\"", "main.cpp missing running log-card meta text"),
     ("if (msg.message == WM_PAINT && g_running)", "main loop missing running WM_PAINT discard filter"),
-    ("if (w > 0 && h > 0 && !g_running) paintMain(dc, w, h);", "WM_PAINT handler missing running guard"),
+    ("if (w > 0 && h > 0 && !g_running) {", "WM_PAINT handler missing running guard"),
+    ("recordUiPaintTime((nowSec() - t0) * 1000.0);", "WM_PAINT handler missing paint timing"),
     ("if (g_main && !g_running) InvalidateRect(g_main, nullptr, FALSE);", "log/header missing running invalidation guard"),
     ("syncStatsCardToTask(g_taskIndex);", "finishAllTests missing final stats alignment"),
     ("if (after - g_taskLastUiTick >= 0.25)", "renderFrame still has periodic strip invalidation", ),
@@ -76,6 +77,47 @@ for token, msg in [
     ("iconFg = RGB(255, 150, 140);", "main.cpp missing red failed chip icon color"),
 ]:
     check(token in main, msg)
+
+# v4.4: FeelCurve interaction-design ports + adaptive slow-paint motion fallback.
+for token, msg in [
+    ("kRippleSizePx = 220", "v4.4 missing click-ripple size 220"),
+    ("kRippleMs = 320", "v4.4 missing click-ripple duration 320"),
+    ("kCopyMorphMs = 280", "v4.4 missing copy-confirmation morph 280"),
+    ("kCopyHoldMs = 1200", "v4.4 missing copy-confirmation hold 1200"),
+    ("kBorderPeriodSec = 3.0f", "v4.4 missing moving-border period 3s"),
+    ("kBorderThicknessPx = 3", "v4.4 missing moving-border thickness 3"),
+    ("kBorderCornerPx = 12", "v4.4 missing moving-border corner 12"),
+    ("kToastEnterMs = 220", "v4.4 missing toast-exit enter 220"),
+    ("kToastExitMs = 190", "v4.4 missing toast-exit exit 190"),
+    ("kToastTravelPx = 16", "v4.4 missing toast-exit travel 16"),
+    ('static const ULONGLONG kToastDwellMs = 2600;', "v4.4 missing toast-exit hold 2600"),
+    ("static bool uiMotionAllowed()", "v4.4 missing unified idle motion gate"),
+    ("g_slowUiPaint", "v4.4 missing slow-paint adaptive fallback flag"),
+    ("g_lastUiPaintMs", "v4.4 missing paint timing record"),
+    ("ms > 75.0", "v4.4 missing slow-paint threshold"),
+    ("ms < 35.0", "v4.4 missing slow-paint recovery threshold"),
+    ("g_borderPhase", "v4.4 missing moving-border phase state"),
+    ("windowIsForeground()", "v4.4 missing background-pause check"),
+    ("case WM_ACTIVATE:", "v4.4 missing activation resume handler"),
+    ("startClickRippleAt", "v4.4 missing pointer-origin ripple trigger"),
+    ("startClickRippleCenter", "v4.4 missing keyboard-center ripple trigger"),
+    ("startCopyConfirmation", "v4.4 missing copy confirmation trigger"),
+    ("SetTimer(g_main, 3, (UINT)kCopyHoldMs, nullptr)", "v4.4 missing static copy hold timer"),
+    ("drawMovingBorder(dc, r, corner)", "v4.4 missing moving border draw call"),
+    ("drawButtonRipple(dc, r, id, primary, id == BTN_STOP, corner)", "v4.4 missing ripple draw call"),
+    ("L\"[ui] 整窗绘制较慢（上次 %.0f ms，阈值 75 ms），空闲微动效自动切换为静态显示\"", "v4.4 missing slow-paint log line"),
+    ("L\"已复制\"", "v4.4 missing copy confirmation label"),
+    ("状态条底部 15 段任务进度轨", "v4.4 missing 15-segment status rail"),
+    ("if (g_main && !g_running) InvalidateRect(g_main, nullptr, FALSE);", "v4.4 invalidate guard regression"),
+]:
+    check(token in main, msg)
+_gate_tick = main[main.index("static void uiAnimTick() {"):main.index("static Gdiplus::PointF roundRectPoint")]
+check("if (!uiMotionAllowed())" in _gate_tick, "uiAnimTick missing unified motion gate")
+check("g_running" in _gate_tick, "uiAnimTick missing benchmark guard")
+_draw_btn = main[main.index("static void drawButton("):main.index("static COLORREF statusColor()")]
+check("bool animate = uiMotionAllowed();" in _draw_btn, "drawButton missing unified motion gate")
+check("if (!movingBorderActive()) return;" in main, "drawMovingBorder missing active trigger guard")
+check("if (!uiMotionAllowed()) return;" in main, "drawButtonRipple missing motion gate")
 
 # v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
 for token, msg in [
@@ -131,7 +173,9 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.3 summary incomplete")
+check("v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.4 summary incomplete")
+check("FeelCurve" in readme and "click-ripple" in readme and "copy-confirmation" in readme and "moving-border-button" in readme and "toast-exit" in readme, "README missing FeelCurve effect ports")
+check("整窗绘制" in readme and "75 ms" in readme, "README missing adaptive slow-paint fallback note")
 check("测量期挂起主窗口重绘" in readme or "运行期挂起主窗口重绘" in readme or "测量期间挂起主窗口重绘" in readme, "README missing repaint isolation note")
 check("[ui]" in readme, "README missing [ui] boundary paint log note")
 check("SPI_GETCLIENTAREAANIMATION" in readme, "README missing reduced-motion / benchmark guard note")
@@ -181,4 +225,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.3 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.4 source checks passed")

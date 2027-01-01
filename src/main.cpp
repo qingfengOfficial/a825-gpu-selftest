@@ -236,15 +236,48 @@ static std::wstring g_statusText = L"正在初始化…";
 static std::wstring g_toastText;
 static ULONGLONG g_toastStart = 0;
 static ULONGLONG g_toastUntil = 0;
-static const ULONGLONG kToastDwellMs = 1800;
-static const int kToastFadeMs = 160;
+// v4.4: FeelCurve toast-exit defaults (enter 220 ms, hold 2600 ms, exit 190 ms, travel 16).
+static const ULONGLONG kToastEnterMs = 220;
+static const ULONGLONG kToastDwellMs = 2600;
+static const int kToastExitMs = 190;
+static const int kToastTravelPx = 16;
 
-// UI micro-interaction state (hover/press easing; interruptible from the current value).
+// v4.4: UI micro-interaction state ported from FeelCurve design references.
+// All timer-driven motion is idle-only and benchmark-safe; slow full-window paints
+// automatically fall back to static rendering so PocketNT stays responsive.
 static bool g_animationsEnabled = true;
+static bool g_slowUiPaint = false;
+static bool g_slowPaintLogged = false;
+static double g_lastUiPaintMs = 0.0;
 static float g_btnHotAnim[5] = {0, 0, 0, 0, 0};
 static float g_btnPressAnim[5] = {0, 0, 0, 0, 0};
 static bool g_uiAnimTimerOn = false;
 static ULONGLONG g_uiAnimLastTick = 0;
+
+// click-ripple (FeelCurve): diameter 220 logical px, duration 320 ms; one ripple per button.
+struct ButtonRipple {
+    bool active;
+    float x;
+    float y;
+    ULONGLONG startMs;
+};
+static ButtonRipple g_btnRipple[5] = {};
+static const int kRippleSizePx = 220;
+static const int kRippleMs = 320;
+
+// copy-confirmation (FeelCurve): morph 280 ms, hold 1200 ms; icon morphs to a check and back.
+static ULONGLONG g_copyOkStartMs = 0;
+static bool g_copyStaticHold = false;
+static const int kCopyMorphMs = 280;
+static const int kCopyHoldMs = 1200;
+
+// moving-border-button (FeelCurve): period 3 s, thickness 3, corner 12; phase pauses in background.
+static const float kBorderPeriodSec = 3.0f;
+static const int kBorderThicknessPx = 3;
+static const int kBorderCornerPx = 12;
+static float g_borderPhase = 0.0f;
+static ULONGLONG g_borderLastMs = 0;
+static bool g_borderRunning = false;
 static void kickUiAnimation();
 static void uiAnimTick();
 static void settleUiAnimationsForRun();
@@ -305,6 +338,12 @@ static const UINT kVramSize = 1024;
 
 static bool g_d3dOk = false;
 static bool g_running = false;
+
+// v4.4: 空闲微动效总开关——运行期、系统减少动画或整窗绘制过慢（>75 ms 触发，<35 ms 恢复）时为静态。
+static bool uiMotionAllowed() {
+    return g_animationsEnabled && !g_running && !g_slowUiPaint;
+}
+
 static UINT g_backW = 0;
 static UINT g_backH = 0;
 static UINT g_renderW = 0;
@@ -513,13 +552,15 @@ static void updateHeader(const std::wstring& state) {
 }
 
 static void showToast(const std::wstring& text) {
+    if (!g_main) return;
+    ULONGLONG now = GetTickCount64();
+    // Same message still on screen: do not re-stack (FeelCurve toast-exit dedupe rule).
+    if (text == g_toastText && now < g_toastUntil) return;
     g_toastText = text;
-    g_toastStart = GetTickCount64();
-    g_toastUntil = g_toastStart + kToastDwellMs;
-    if (g_main) {
-        kickUiAnimation();
-        if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
-    }
+    g_toastStart = now;
+    g_toastUntil = now + kToastEnterMs + kToastDwellMs;
+    kickUiAnimation();
+    if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 // ---------------- D3D11 ----------------
@@ -1669,7 +1710,7 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.3) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.4) ===");
     logLine(L"[ui] 测量期间挂起主窗口重绘与周期刷新，仅在任务边界同步绘制一次，避免 GDI+ 重绘阻塞渲染帧");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -1794,6 +1835,10 @@ static void beginTask(int idx) {
     paintMainWindowNow();
     double uiMs = (nowSec() - uiT0) * 1000.0;
     logf(L"[ui] 任务 %d/%d 边界界面刷新=%.0f ms（不计入任务计时与帧耗时）", idx + 1, kTestTaskCount, uiMs);
+    if (g_slowUiPaint && !g_slowPaintLogged) {
+        g_slowPaintLogged = true;
+        logf(L"[ui] 整窗绘制较慢（上次 %.0f ms，阈值 75 ms），空闲微动效自动切换为静态显示", g_lastUiPaintMs);
+    }
 
     double now = nowSec();
     g_taskStartT = now;
@@ -1966,6 +2011,7 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     }
     if (g_render) InvalidateRect(g_render, nullptr, FALSE);
     if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+    if (!g_running) kickUiAnimation();
 }
 
 static void stopTest() {
@@ -2502,6 +2548,17 @@ static float easeOutCubic(float t) {
     return 1.0f - u * u * u;
 }
 
+static float easeOutQuart(float t) {
+    t = std::max(0.0f, std::min(1.0f, t));
+    float u = 1.0f - t;
+    return 1.0f - u * u * u * u;
+}
+
+static float easeInCubic(float t) {
+    t = std::max(0.0f, std::min(1.0f, t));
+    return t * t * t;
+}
+
 static void fillRoundAlpha(HDC dc, const RECT& r, int radius, COLORREF fill, int fillAlpha,
                            COLORREF border, int borderAlpha) {
     if (r.right <= r.left || r.bottom <= r.top) return;
@@ -2584,16 +2641,40 @@ static void snapButtonAnimations() {
     for (int id = BTN_START; id <= BTN_OPEN; ++id) {
         g_btnHotAnim[id] = buttonHotTarget(id);
         g_btnPressAnim[id] = buttonPressTarget(id);
+        g_btnRipple[id].active = false;
     }
 }
 
+static bool windowIsForeground() {
+    return g_main && GetForegroundWindow() == g_main;
+}
+
+// FeelCurve moving-border-button trigger: primary action only, while enabled and hot/pressed/focused.
+static bool movingBorderActive() {
+    if (!isButtonEnabled(BTN_START)) return false;
+    return g_hotButton == BTN_START || g_pressedButton == BTN_START ||
+           (g_showFocus && g_focusButton == BTN_START);
+}
+
+static float copyConfirmMix(ULONGLONG now) {
+    if (!g_copyOkStartMs || now < g_copyOkStartMs) return 0.0f;
+    ULONGLONG el = now - g_copyOkStartMs;
+    ULONGLONG m = (ULONGLONG)kCopyMorphMs;
+    ULONGLONG h = (ULONGLONG)kCopyHoldMs;
+    if (el < m) return easeOutCubic((float)el / (float)m);
+    if (el < m + h) return 1.0f;
+    if (el < m + h + m) return 1.0f - easeOutCubic((float)(el - m - h) / (float)m);
+    return 0.0f;
+}
+
 // Starts the lightweight UI easing timer only when something actually moves. During a
-// benchmark run (g_running) or when the system asks for reduced motion, states snap instantly
-// so the UI thread never competes with the render loop for frame time.
+// benchmark run (g_running), with reduced motion, or when idle full-window paints are slow,
+// states snap instantly so the UI thread never competes with the render loop or lags behind.
 static void kickUiAnimation() {
     if (!g_main) return;
-    if (!g_animationsEnabled || g_running) {
+    if (!uiMotionAllowed()) {
         snapButtonAnimations();
+        g_borderRunning = false;
         if (g_uiAnimTimerOn) {
             KillTimer(g_main, 2);
             g_uiAnimTimerOn = false;
@@ -2606,8 +2687,26 @@ static void kickUiAnimation() {
                 g_toastText.clear();
             }
         }
+        if (g_copyOkStartMs) {
+            ULONGLONG now = GetTickCount64();
+            ULONGLONG total = (ULONGLONG)kCopyMorphMs * 2 + kCopyHoldMs;
+            ULONGLONG el = (now > g_copyOkStartMs) ? (now - g_copyOkStartMs) : 0;
+            if (el >= total) {
+                g_copyOkStartMs = 0;
+                g_copyStaticHold = false;
+                KillTimer(g_main, 3);
+            } else if (!g_copyStaticHold) {
+                g_copyStaticHold = true;
+                SetTimer(g_main, 3, (UINT)std::max<ULONGLONG>(1, total - el), nullptr);
+            }
+        }
         if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
         return;
+    }
+    if (g_copyOkStartMs && g_copyStaticHold) {
+        // Motion became available again: hand the confirmation back to the animated morph path.
+        g_copyStaticHold = false;
+        KillTimer(g_main, 3);
     }
     if (!g_uiAnimTimerOn) {
         g_uiAnimLastTick = GetTickCount64();
@@ -2617,10 +2716,16 @@ static void kickUiAnimation() {
 
 static void settleUiAnimationsForRun() {
     snapButtonAnimations();
+    g_borderRunning = false;
     if (!g_main) return;
     if (g_uiAnimTimerOn) {
         KillTimer(g_main, 2);
         g_uiAnimTimerOn = false;
+    }
+    if (g_copyOkStartMs || g_copyStaticHold) {
+        KillTimer(g_main, 3);
+        g_copyOkStartMs = 0;
+        g_copyStaticHold = false;
     }
     if (!g_toastText.empty()) {
         ULONGLONG now = GetTickCount64();
@@ -2634,8 +2739,22 @@ static void settleUiAnimationsForRun() {
     if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
+static void startCopyConfirmation() {
+    if (!g_main || g_running) return;
+    g_copyOkStartMs = GetTickCount64();
+    if (uiMotionAllowed()) {
+        g_copyStaticHold = false;
+        KillTimer(g_main, 3);
+        kickUiAnimation();
+    } else {
+        // Reduced motion / slow paint: show the static check for holdMs, then restore once.
+        g_copyStaticHold = true;
+        SetTimer(g_main, 3, (UINT)kCopyHoldMs, nullptr);
+    }
+}
+
 static void uiAnimTick() {
-    if (!g_animationsEnabled || g_running) {
+    if (!uiMotionAllowed()) {
         kickUiAnimation();
         return;
     }
@@ -2654,9 +2773,41 @@ static void uiAnimTick() {
         g_btnPressAnim[id] += (tp - g_btnPressAnim[id]) * kp;
         if (std::fabs(th - g_btnHotAnim[id]) < 0.004f) g_btnHotAnim[id] = th; else animating = true;
         if (std::fabs(tp - g_btnPressAnim[id]) < 0.004f) g_btnPressAnim[id] = tp; else animating = true;
+        ButtonRipple& rp = g_btnRipple[id];
+        if (rp.active) {
+            if (now - rp.startMs >= (ULONGLONG)kRippleMs) rp.active = false;
+            else animating = true;
+        }
+    }
+    if (g_copyOkStartMs) {
+        ULONGLONG total = (ULONGLONG)kCopyMorphMs * 2 + kCopyHoldMs;
+        if (now - g_copyOkStartMs >= total) {
+            g_copyOkStartMs = 0;
+            g_copyStaticHold = false;
+            KillTimer(g_main, 3);
+        } else {
+            animating = true;
+        }
+    }
+    // FeelCurve moving-border-button: pause in background, resume from the paused angle.
+    if (movingBorderActive() && windowIsForeground()) {
+        if (!g_borderRunning) {
+            g_borderRunning = true;
+            g_borderLastMs = now;
+        } else {
+            float dtS = (float)(now - g_borderLastMs) / 1000.0f;
+            g_borderLastMs = now;
+            if (dtS < 0.0f) dtS = 0.0f;
+            if (dtS > 0.10f) dtS = 0.10f;
+            g_borderPhase = std::fmod(g_borderPhase + dtS / kBorderPeriodSec, 1.0f);
+            if (g_borderPhase < 0.0f) g_borderPhase += 1.0f;
+        }
+        animating = true;
+    } else {
+        g_borderRunning = false;
     }
     if (!g_toastText.empty()) {
-        ULONGLONG endAll = g_toastUntil + (ULONGLONG)kToastFadeMs + 30;
+        ULONGLONG endAll = g_toastUntil + (ULONGLONG)kToastExitMs + 30;
         if (now < endAll) animating = true;
         else g_toastText.clear();
     }
@@ -2667,13 +2818,139 @@ static void uiAnimTick() {
     }
 }
 
+// ---- v4.4 FeelCurve drawing helpers -------------------------------------------------------
+
+static Gdiplus::PointF roundRectPoint(const Gdiplus::RectF& r, float rad, float dist) {
+    const float kPi = 3.14159265358979323846f;
+    float w = r.Width;
+    float h = r.Height;
+    rad = std::max(0.0f, std::min(rad, std::min(w, h) * 0.5f));
+    float sw = std::max(0.0f, w - 2.0f * rad);
+    float sh = std::max(0.0f, h - 2.0f * rad);
+    float arc = kPi * 0.5f * rad;
+    float per = 2.0f * sw + 2.0f * sh + 4.0f * arc;
+    if (per <= 0.0001f) return Gdiplus::PointF(r.X + w * 0.5f, r.Y + h * 0.5f);
+    dist = std::fmod(dist, per);
+    if (dist < 0.0f) dist += per;
+    const float x = r.X;
+    const float y = r.Y;
+    auto arcPoint = [&](float cx, float cy, float a0, float d) {
+        float a = a0 + (rad > 0.0001f ? d / rad : 0.0f);
+        return Gdiplus::PointF(cx + rad * std::cos(a), cy + rad * std::sin(a));
+    };
+    if (dist <= sw) return Gdiplus::PointF(x + rad + dist, y);
+    dist -= sw;
+    if (dist <= arc) return arcPoint(x + w - rad, y + rad, -kPi * 0.5f, dist);
+    dist -= arc;
+    if (dist <= sh) return Gdiplus::PointF(x + w, y + rad + dist);
+    dist -= sh;
+    if (dist <= arc) return arcPoint(x + w - rad, y + h - rad, 0.0f, dist);
+    dist -= arc;
+    if (dist <= sw) return Gdiplus::PointF(x + w - rad - dist, y + h);
+    dist -= sw;
+    if (dist <= arc) return arcPoint(x + rad, y + h - rad, kPi * 0.5f, dist);
+    dist -= arc;
+    if (dist <= sh) return Gdiplus::PointF(x, y + h - rad - dist);
+    dist -= sh;
+    if (dist <= arc) return arcPoint(x + rad, y + rad, kPi, dist);
+    return Gdiplus::PointF(x + rad, y);
+}
+
+// FeelCurve moving-border-button: a conic-like beam runs around the border (period 3 s,
+// thickness 3, corner 12), drawn inside the button outline so the center panel stays solid.
+static void drawMovingBorder(HDC dc, const RECT& r, int corner) {
+    if (!movingBorderActive()) return;
+    float thick = std::max(1.0f, (float)S(kBorderThicknessPx));
+    float inset = thick * 0.5f;
+    float w = (float)(r.right - r.left) - 2.0f * inset;
+    float h = (float)(r.bottom - r.top) - 2.0f * inset;
+    if (w <= 4.0f || h <= 4.0f) return;
+    Gdiplus::RectF rr((float)r.left + inset, (float)r.top + inset, w, h);
+    float rad = std::max(1.0f, std::min((float)corner - inset, std::min(w, h) * 0.5f));
+    float sw = std::max(0.0f, w - 2.0f * rad);
+    float sh = std::max(0.0f, h - 2.0f * rad);
+    float arc = 3.14159265f * 0.5f * rad;
+    float per = 2.0f * sw + 2.0f * sh + 4.0f * arc;
+    if (per <= 1.0f) return;
+    float phase = 0.14f;
+    if (uiMotionAllowed()) {
+        phase = g_borderPhase;
+        if (phase < 0.0f || phase >= 1.0f) phase = 0.0f;
+    }
+    float head = phase * per;
+    float tailLen = per * 0.30f;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    const int kSeg = 20;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < kSeg; ++i) {
+            float t0 = (float)i / (float)kSeg;
+            float t1 = (float)(i + 1) / (float)kSeg;
+            Gdiplus::PointF p0 = roundRectPoint(rr, rad, head - tailLen + tailLen * t0);
+            Gdiplus::PointF p1 = roundRectPoint(rr, rad, head - tailLen + tailLen * t1);
+            float k = std::pow(t1, 1.7f);
+            int cr = 128 + (int)(112.0f * k);
+            int cg = 196 + (int)(48.0f * k);
+            int cb = 255;
+            if (pass == 0) {
+                Gdiplus::Pen glow(Gdiplus::Color((BYTE)std::min(255, (int)(34.0f * k)), cr, cg, cb),
+                                  thick * 2.4f);
+                glow.SetStartCap(Gdiplus::LineCapRound);
+                glow.SetEndCap(Gdiplus::LineCapRound);
+                g.DrawLine(&glow, p0, p1);
+            } else {
+                Gdiplus::Pen pen(Gdiplus::Color((BYTE)std::min(255, (int)(246.0f * k)), cr, cg, cb),
+                                 thick);
+                pen.SetStartCap(Gdiplus::LineCapRound);
+                pen.SetEndCap(Gdiplus::LineCapRound);
+                g.DrawLine(&pen, p0, p1);
+            }
+        }
+    }
+}
+
+// FeelCurve click-ripple: circle expands from the pointer/press origin (220 logical px in
+// 320 ms) and is clipped to the rounded button; keyboard activation starts from the center.
+static void drawButtonRipple(HDC dc, const RECT& r, int id, bool primary, bool danger, int corner) {
+    if (!uiMotionAllowed()) return;
+    ButtonRipple& rp = g_btnRipple[id];
+    if (!rp.active) return;
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG el = now - rp.startMs;
+    if (el >= (ULONGLONG)kRippleMs) {
+        rp.active = false;
+        return;
+    }
+    float t = (float)el / (float)kRippleMs;
+    float radius = (float)S(kRippleSizePx) * 0.5f * easeOutCubic(t);
+    if (radius < 1.0f) return;
+    float fade = 1.0f - t;
+    fade = fade * fade;
+    int peak = primary ? 78 : (danger ? 55 : 52);
+    BYTE a = (BYTE)std::max(0, std::min(255, (int)(peak * fade + 0.5f)));
+    COLORREF col = primary ? RGB(255, 255, 255)
+                           : (danger ? RGB(255, 180, 170) : RGB(140, 200, 255));
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::GraphicsPath clip;
+    makeRoundPath(clip, r, corner);
+    g.SetClip(&clip);
+    Gdiplus::SolidBrush br(Gdiplus::Color(a, GetRValue(col), GetGValue(col), GetBValue(col)));
+    float cx = (float)r.left + rp.x;
+    float cy = (float)r.top + rp.y;
+    g.FillEllipse(&br, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+}
+
 static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool primary, bool quiet = false) {
     bool enabled = isButtonEnabled(id);
     bool hot = enabled && g_hotButton == id;
     bool pressed = enabled && g_pressedButton == id;
     int slot = buttonSlot(id);
-    float h = g_animationsEnabled ? g_btnHotAnim[slot] : (hot ? 1.0f : 0.0f);
-    float p = g_animationsEnabled ? g_btnPressAnim[slot] : ((pressed && hot) ? 1.0f : 0.0f);
+    bool animate = uiMotionAllowed();
+    float h = animate ? g_btnHotAnim[slot] : (hot ? 1.0f : 0.0f);
+    float p = animate ? g_btnPressAnim[slot] : ((pressed && hot) ? 1.0f : 0.0f);
     if (!enabled) { h = 0.0f; p = 0.0f; }
     COLORREF fill, border, fg;
     if (!enabled) {
@@ -2704,17 +2981,17 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         border = mixColor(RGB(35, 48, 64), RGB(58, 78, 102), h);
         fg = C_TEXT;
     }
-    fillRound(dc, r, S(10), fill, border);
-
-    // Keyboard focus ring: a high-contrast inner ring plus a soft accent halo, only when Tab is used.
-    if (enabled && g_showFocus && g_focusButton == id) {
-        int haloGrow = S(5);
-        RECT halo = {r.left - haloGrow, r.top - haloGrow, r.right + haloGrow, r.bottom + haloGrow};
-        strokeRound(dc, halo, S(15), RGB(48, 94, 158), (float)std::max(1, S(1)));
-        int grow = S(3);
-        RECT ring = {r.left - grow, r.top - grow, r.right + grow, r.bottom + grow};
-        strokeRound(dc, ring, S(12), RGB(238, 246, 255), (float)std::max(1, S(2)));
+    // FeelCurve copy-confirmation tints the quiet button and swaps its glyph to a green check.
+    float copyMix = (id == BTN_COPY && g_copyOkStartMs)
+                        ? (animate ? copyConfirmMix(GetTickCount64()) : 1.0f)
+                        : 0.0f;
+    if (copyMix > 0.0f) {
+        fill = mixColor(fill, RGB(11, 25, 20), copyMix * 0.65f);
+        border = mixColor(border, RGB(46, 112, 70), copyMix * 0.85f);
+        fg = mixColor(fg, RGB(150, 232, 160), copyMix * 0.92f);
     }
+    int corner = S(kBorderCornerPx);
+    fillRound(dc, r, corner, fill, border);
 
     // Center icon + label together; the pair settles down 1px while pressed (pointer-down feedback).
     int pressDy = (int)(S(1) * p + 0.5f);
@@ -2728,8 +3005,17 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     int startX = r.left + ((r.right - r.left) - totalW) / 2;
     int cy = (r.top + r.bottom) / 2 + pressDy;
     int ix = startX;
-    HPEN iconPen = CreatePen(PS_SOLID, std::max(1, S(2)), fg);
-    HBRUSH iconBrush = CreateSolidBrush(fg);
+    COLORREF iconFg = fg;
+    if (id == BTN_COPY && copyMix > 0.01f) {
+        // Keep the icon slot stationary (no width/position jump) while the copy glyph fades.
+        HBRUSH eraseB = CreateSolidBrush(fill);
+        RECT er = {ix - S(2), cy - S(9), ix + iconW + S(2), cy + S(9)};
+        FillRect(dc, &er, eraseB);
+        DeleteObject(eraseB);
+        iconFg = mixColor(fg, fill, std::min(1.0f, copyMix));
+    }
+    HPEN iconPen = CreatePen(PS_SOLID, std::max(1, S(2)), iconFg);
+    HBRUSH iconBrush = CreateSolidBrush(iconFg);
     HGDIOBJ oldPen = SelectObject(dc, iconPen);
     HGDIOBJ oldBrush = SelectObject(dc, iconBrush);
     if (id == BTN_START) {
@@ -2762,8 +3048,61 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     DeleteObject(iconPen);
     DeleteObject(iconBrush);
 
+    // FeelCurve copy-confirmation glyph morph: check mark stroke grows with copyMix.
+    if (id == BTN_COPY && copyMix > 0.01f) {
+        float ax = (float)(ix + S(2));
+        float ay = (float)cy;
+        float bx = (float)(ix + S(6));
+        float by = (float)(cy + S(4));
+        float cx = (float)(ix + S(12));
+        float cyy = (float)(cy - S(4));
+        float dx1 = bx - ax, dy1 = by - ay;
+        float dx2 = cx - bx, dy2 = cyy - by;
+        float l1 = std::sqrt(dx1 * dx1 + dy1 * dy1);
+        float l2 = std::sqrt(dx2 * dx2 + dy2 * dy2);
+        float target = (l1 + l2) * std::min(1.0f, copyMix);
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::Pen cp(Gdiplus::Color(255, 126, 231, 135), std::max(2.0f, (float)S(2) * 1.25f));
+        cp.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        cp.SetLineJoin(Gdiplus::LineJoinRound);
+        if (target <= l1) {
+            float k = (l1 > 0.001f) ? target / l1 : 0.0f;
+            if (k > 0.01f) {
+                Gdiplus::PointF pts[2] = {
+                    Gdiplus::PointF(ax, ay),
+                    Gdiplus::PointF(ax + dx1 * k, ay + dy1 * k)
+                };
+                g.DrawLines(&cp, pts, 2);
+            }
+        } else {
+            float k = (l2 > 0.001f) ? (target - l1) / l2 : 0.0f;
+            Gdiplus::PointF pts[3] = {
+                Gdiplus::PointF(ax, ay),
+                Gdiplus::PointF(bx, by),
+                Gdiplus::PointF(bx + dx2 * k, by + dy2 * k)
+            };
+            g.DrawLines(&cp, pts, 3);
+        }
+    }
+
     RECT tr = {startX + iconW + gap, r.top + pressDy, r.right - S(8), r.bottom + pressDy};
-    drawTextIn(dc, text, tr, fg, g_fontButton, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    const wchar_t* label = (id == BTN_COPY && copyMix > 0.5f) ? L"已复制" : text;
+    drawTextIn(dc, label, tr, fg, g_fontButton, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    drawButtonRipple(dc, r, id, primary, id == BTN_STOP, corner);
+
+    // Keyboard focus ring: a high-contrast inner ring plus a soft accent halo, only when Tab is used.
+    if (enabled && g_showFocus && g_focusButton == id) {
+        int haloGrow = S(5);
+        RECT halo = {r.left - haloGrow, r.top - haloGrow, r.right + haloGrow, r.bottom + haloGrow};
+        strokeRound(dc, halo, corner + haloGrow, RGB(48, 94, 158), (float)std::max(1, S(1)));
+        int grow = S(3);
+        RECT ring = {r.left - grow, r.top - grow, r.right + grow, r.bottom + grow};
+        strokeRound(dc, ring, corner + grow, RGB(238, 246, 255), (float)std::max(1, S(2)));
+    }
+    if (primary && id == BTN_START) drawMovingBorder(dc, r, corner);
 }
 
 static COLORREF statusColor() {
@@ -3367,7 +3706,12 @@ static void paintMain(HDC target, int w, int h) {
     {
         COLORREF sc = statusColor();
         fillRound(dc, g_statusRect, S(10), mixColor(C_CARD, sc, 0.10f), mixColor(C_CARD_BORDER, sc, 0.32f));
-        int cy = (g_statusRect.top + g_statusRect.bottom) / 2;
+        // v4.4：状态条底部 15 段任务进度轨（FeelCurve progress-steps 静态分段表达），
+        // 每项完成/失败/中止/运行中颜色与任务芯片一致，只在任务边界随主界面同步刷新。
+        int railH = S(dense ? 2 : 3);
+        int railTop = g_statusRect.bottom - S(dense ? 5 : 7);
+        int innerBottom = railTop - S(dense ? 1 : 2);
+        int cy = (g_statusRect.top + innerBottom) / 2;
         int cx = g_statusRect.left + S(16);
         {
             HPEN haloPen = CreatePen(PS_SOLID, 1, mixColor(C_CARD, sc, 0.42f));
@@ -3387,32 +3731,67 @@ static void paintMain(HDC target, int w, int h) {
             SelectObject(dc, od);
             DeleteObject(db);
         }
-        RECT hintR = {g_statusRect.right - S(78), g_statusRect.top, g_statusRect.right - S(12), g_statusRect.bottom};
+        RECT hintR = {g_statusRect.right - S(78), g_statusRect.top,
+                      g_statusRect.right - S(12), innerBottom};
         drawTextIn(dc, L"空格 启停", hintR, C_DIM, g_fontSmall,
                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        RECT sr = {g_statusRect.left + S(30), g_statusRect.top, hintR.left - S(6), g_statusRect.bottom};
+        RECT sr = {g_statusRect.left + S(30), g_statusRect.top, hintR.left - S(6), innerBottom};
         drawTextIn(dc, g_statusText, sr, C_TEXT, g_fontSmall,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        int railLeft = g_statusRect.left + S(12);
+        int railRight = g_statusRect.right - S(12);
+        int railGap = S(2);
+        int segW = (railRight - railLeft - railGap * (kTestTaskCount - 1)) / kTestTaskCount;
+        if (segW >= 1 && railRight > railLeft) {
+            HBRUSH bPending = CreateSolidBrush(RGB(34, 48, 66));
+            HBRUSH bActive = CreateSolidBrush(C_BLUE);
+            HBRUSH bPass = CreateSolidBrush(C_GREEN);
+            HBRUSH bFail = CreateSolidBrush(C_RED);
+            HBRUSH bWarn = CreateSolidBrush(C_AMBER);
+            int x = railLeft;
+            for (int i = 0; i < kTestTaskCount; ++i) {
+                const TaskResultInfo& res = g_taskResults[i];
+                bool activeSeg = g_running && g_taskIndex == i;
+                HBRUSH br = bPending;
+                if (res.completed) br = res.passed ? bPass : bFail;
+                else if (activeSeg) br = bActive;
+                else if (res.touched) br = bWarn;
+                RECT seg = {x, railTop, std::min(railRight, x + segW), railTop + railH};
+                if (seg.right > seg.left && seg.bottom > seg.top) FillRect(dc, &seg, br);
+                x += segW + railGap;
+            }
+            DeleteObject(bPending);
+            DeleteObject(bActive);
+            DeleteObject(bPass);
+            DeleteObject(bFail);
+            DeleteObject(bWarn);
+        }
     }
 
     paintLogCard(dc);
 
-    // Toast: rises and fades in, holds, then eases out. Snaps to static during a benchmark run
-    // (or with reduced motion) so the toast never keeps a fast paint loop alive.
+    // v4.4 FeelCurve toast-exit: 220ms slide-in from -16px, 2600ms hold, 190ms slide-out to
+    // +16px with fade. Snaps to static during a benchmark run, with reduced motion, or when
+    // full-window repaints are slow, so the toast never keeps a fast paint loop alive.
     if (!g_toastText.empty()) {
         ULONGLONG now = GetTickCount64();
-        bool animateToast = g_animationsEnabled && !g_running;
-        ULONGLONG endAll = g_toastUntil + (animateToast ? (ULONGLONG)kToastFadeMs : 0);
+        bool animateToast = uiMotionAllowed();
+        ULONGLONG endAll = g_toastUntil + (animateToast ? (ULONGLONG)kToastExitMs : 0);
         if (now < endAll) {
             float alpha = 1.0f;
-            float rise = 0.0f;
+            float slide = 0.0f;
             if (animateToast) {
-                float inT = (float)(now - g_toastStart) / (float)kToastFadeMs;
-                float outT = (float)(endAll - now) / (float)kToastFadeMs;
-                inT = std::max(0.0f, std::min(1.0f, inT));
-                outT = std::max(0.0f, std::min(1.0f, outT));
-                alpha = easeOutCubic(std::min(inT, outT));
-                rise = S(5) * (1.0f - easeOutCubic(inT)) + S(3) * (1.0f - easeOutCubic(outT));
+                float enterT = 0.0f;
+                if (now > g_toastStart) enterT = (float)(now - g_toastStart) / (float)kToastEnterMs;
+                enterT = std::max(0.0f, std::min(1.0f, enterT));
+                float exitT = 0.0f;
+                if (now > g_toastUntil) exitT = (float)(now - g_toastUntil) / (float)kToastExitMs;
+                exitT = std::max(0.0f, std::min(1.0f, exitT));
+                float enterAlpha = easeOutCubic(enterT);
+                float enterSlide = 1.0f - easeOutQuart(enterT);
+                float exitEase = easeInCubic(exitT);
+                alpha = enterAlpha * (1.0f - exitEase);
+                slide = -S(kToastTravelPx) * enterSlide + S(kToastTravelPx) * exitEase;
             }
             if (alpha > 0.01f) {
                 HGDIOBJ old = SelectObject(dc, g_fontSmall);
@@ -3421,8 +3800,8 @@ static void paintMain(HDC target, int w, int h) {
                 SelectObject(dc, old);
                 int tw = std::min((int)ts2.cx + S(30), w - S(32));
                 int th = S(32);
-                int tx = (w - tw) / 2;
-                int ty = h - S(28) - th + (int)rise;
+                int tx = (w - tw) / 2 + (int)(slide + (slide >= 0.0f ? 0.5f : -0.5f));
+                int ty = h - S(28) - th;
                 RECT tr = {tx, ty, tx + tw, ty + th};
                 fillRoundAlpha(dc, tr, S(16), RGB(27, 41, 59), (int)(238 * alpha),
                                RGB(64, 94, 132), (int)(230 * alpha));
@@ -3438,6 +3817,14 @@ static void paintMain(HDC target, int w, int h) {
     DeleteDC(dc);
 }
 
+// v4.4: 记录整窗 GDI+ 绘制耗时。PocketNT 250% 缩放下单次整窗绘制可达 0.5–1.7 s，
+// 若仍播放 15 ms 定时器驱动的微动效会形成持续卡顿；绘制 >75 ms 自动切换静态（<35 ms 恢复）。
+static void recordUiPaintTime(double ms) {
+    g_lastUiPaintMs = ms;
+    if (!g_slowUiPaint && ms > 75.0) g_slowUiPaint = true;
+    else if (g_slowUiPaint && ms < 35.0) g_slowUiPaint = false;
+}
+
 // v4.3：任务边界同步绘制主窗口。直接取窗口 DC 全量绘制并 ValidateRect，
 // 不经过 WM_PAINT 队列——运行期主循环会丢弃排队的 WM_PAINT，任务边界需要确定性刷新；
 // 调用方在计时开始前调用，因此这里的 GDI+ 绘制耗时不会计入帧间隔或任务时长。
@@ -3450,7 +3837,9 @@ static void paintMainWindowNow() {
     if (w <= 0 || h <= 0) return;
     HDC dc = GetDC(g_main);
     if (!dc) return;
+    double t0 = nowSec();
     paintMain(dc, w, h);
+    recordUiPaintTime((nowSec() - t0) * 1000.0);
     ReleaseDC(g_main, dc);
     ValidateRect(g_main, nullptr);
 }
@@ -3676,10 +4065,44 @@ static void layoutControls(int w, int h) {
     if (g_logBodyRect.bottom <= g_logBodyRect.top) g_logBodyRect.bottom = g_logBodyRect.top + 1;
 }
 
-static void copyLogToClipboard() {
+static const RECT& buttonRectFor(int id) {
+    switch (id) {
+        case BTN_START: return g_rectStart;
+        case BTN_STOP: return g_rectStop;
+        case BTN_COPY: return g_rectCopy;
+        case BTN_OPEN: return g_rectOpen;
+        default: return g_rectStart;
+    }
+}
+
+// FeelCurve click-ripple origin: pointer press point for mouse, button center for keyboard.
+static void startClickRippleAt(int id, int x, int y) {
+    if (!uiMotionAllowed() || id < BTN_START || id > BTN_OPEN) return;
+    const RECT& r = buttonRectFor(id);
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    int cx = std::max((int)r.left + 1, std::min((int)r.right - 1, x));
+    int cy = std::max((int)r.top + 1, std::min((int)r.bottom - 1, y));
+    ButtonRipple& rp = g_btnRipple[id];
+    rp.active = true;
+    rp.x = (float)(cx - r.left);
+    rp.y = (float)(cy - r.top);
+    rp.startMs = GetTickCount64();
+    kickUiAnimation();
+}
+
+static void startClickRippleCenter(int id) {
+    const RECT& r = buttonRectFor(id);
+    startClickRippleAt(id, (r.left + r.right) / 2, (r.top + r.bottom) / 2);
+}
+
+static bool copyLogToClipboard() {
     if (!OpenClipboard(g_main)) {
+        // Failure immediately restores the copy glyph (no success state).
+        g_copyOkStartMs = 0;
+        g_copyStaticHold = false;
+        if (g_main) KillTimer(g_main, 3);
         showToast(L"无法打开剪贴板");
-        return;
+        return false;
     }
     EmptyClipboard();
     size_t bytes = (g_allLog.size() + 1) * sizeof(wchar_t);
@@ -3695,7 +4118,16 @@ static void copyLogToClipboard() {
         if (!ok) GlobalFree(hMem);
     }
     CloseClipboard();
-    showToast(ok ? L"日志已复制到剪贴板" : L"复制日志失败");
+    if (ok) {
+        startCopyConfirmation();
+        showToast(L"日志已复制到剪贴板");
+    } else {
+        g_copyOkStartMs = 0;
+        g_copyStaticHold = false;
+        if (g_main) KillTimer(g_main, 3);
+        showToast(L"复制日志失败");
+    }
+    return ok;
 }
 
 static void openLogFolder() {
@@ -3728,7 +4160,10 @@ static void cycleFocus(bool backwards) {
         if (isButtonEnabled(id)) {
             g_focusButton = id;
             g_showFocus = true;
-            if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
+            if (!g_running) {
+                kickUiAnimation();  // starts moving-border phase when focusing Start
+                InvalidateRect(g_main, nullptr, FALSE);
+            }
             return;
         }
     }
@@ -3744,6 +4179,7 @@ static void handleKey(WPARAM vk) {
     }
     if (vk == VK_RETURN) {
         if (g_showFocus && g_focusButton != BTN_NONE && isButtonEnabled(g_focusButton)) {
+            startClickRippleCenter(g_focusButton);
             activateButton(g_focusButton);
         }
         return;
@@ -3758,7 +4194,10 @@ static void handleKey(WPARAM vk) {
     }
     if (vk == VK_SPACE) {
         if (g_showFocus && g_focusButton != BTN_NONE) {
-            if (isButtonEnabled(g_focusButton)) activateButton(g_focusButton);
+            if (isButtonEnabled(g_focusButton)) {
+                startClickRippleCenter(g_focusButton);
+                activateButton(g_focusButton);
+            }
         } else if (g_running) {
             stopTest();
         } else {
@@ -3766,6 +4205,7 @@ static void handleKey(WPARAM vk) {
         }
         if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
     } else if (vk == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        if (isButtonEnabled(BTN_COPY)) startClickRippleCenter(BTN_COPY);
         copyLogToClipboard();
     }
 }
@@ -3814,7 +4254,11 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
-                if (w > 0 && h > 0 && !g_running) paintMain(dc, w, h);
+            if (w > 0 && h > 0 && !g_running) {
+                double t0 = nowSec();
+                paintMain(dc, w, h);
+                recordUiPaintTime((nowSec() - t0) * 1000.0);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -3855,6 +4299,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 g_hotButton = id;
                 SetFocus(hwnd);
                 SetCapture(hwnd);
+                startClickRippleAt(id, x, y);
                 kickUiAnimation();
             }
             return 0;
@@ -3912,6 +4357,20 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 }
             } else if (wParam == 2) {
                 uiAnimTick();
+            } else if (wParam == 3) {
+                // v4.4: static copy-confirmation hold finished (reduced motion / slow paint).
+                g_copyOkStartMs = 0;
+                g_copyStaticHold = false;
+                KillTimer(hwnd, 3);
+                if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_ACTIVATE:
+            // Resume FeelCurve border phase from its paused angle when the window is foreground again.
+            if (LOWORD(wParam) != WA_INACTIVE && !g_running &&
+                (movingBorderActive() || g_copyOkStartMs || !g_toastText.empty())) {
+                kickUiAnimation();
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_SETTINGCHANGE: {
@@ -3953,7 +4412,10 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_DESTROY:
             KillTimer(hwnd, 1);
             KillTimer(hwnd, 2);
+            KillTimer(hwnd, 3);
             g_uiAnimTimerOn = false;
+            g_copyOkStartMs = 0;
+            g_copyStaticHold = false;
             g_running = false;
             cleanupD3D();
             closeLogFile();
@@ -4053,7 +4515,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.3",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.4",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4079,7 +4541,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.3 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.4 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

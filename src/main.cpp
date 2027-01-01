@@ -1514,7 +1514,7 @@ static void paintTaskStrip(HDC dc) {
     const int gapY = S(6);
     int top = sr.top + S(25);
     int chipW = (sw - gapX * (cols - 1)) / cols;
-    int chipH = std::min(S(31), (sr.bottom - top - gapY) / 2);
+    int chipH = std::min(S(31), (int)(sr.bottom - top - gapY) / 2);
     if (chipW < S(80) || chipH < S(18)) return;
 
     for (int i = 0; i < kTestTaskCount; ++i) {

@@ -1029,7 +1029,8 @@ static void paintFpsSparkline(HDC dc, const RECT& plot) {
     poly[0] = Gdiplus::PointF(pts[0].X, bottom);
     for (int i = 0; i < g_fpsHistCount; ++i) poly[i + 1] = pts[i];
     poly[g_fpsHistCount + 1] = Gdiplus::PointF(pts[g_fpsHistCount - 1].X, bottom);
-    Gdiplus::SolidBrush area(Gdiplus::Color(42, 88, 166, 255));
+    Gdiplus::LinearGradientBrush area(Gdiplus::PointF(0, bottom), Gdiplus::PointF(0, top),
+                                      Gdiplus::Color(10, 88, 166, 255), Gdiplus::Color(66, 88, 166, 255));
     g.FillPolygon(&area, poly, g_fpsHistCount + 2);
     Gdiplus::Pen pen(Gdiplus::Color(255, 121, 192, 255), std::max(1.0f, S(2) * 0.75f));
     pen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -1085,11 +1086,8 @@ static void paintStatsCard(HDC dc) {
         SelectObject(dc, oldHero);
         RECT unitR = {std::min(left + (int)hs.cx + S(8), right - S(42)), y + S(10), right, y + S(38)};
         drawTextIn(dc, L"FPS", unitR, C_MUTED, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT capR = {left + S(1), y + S(43), right, y + S(61)};
-        drawTextIn(dc, g_running ? L"当前帧率" : L"当前帧率（未运行）", capR, C_DIM, g_fontSmall,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        int secTop = g_statsCard.top + S(103);
+        int secTop = g_statsCard.top + S(96);
         int secH = S(42);
         int colW = (right - left) / 3;
         struct Mini { const wchar_t* label; std::wstring value; const wchar_t* unit; };
@@ -1113,7 +1111,7 @@ static void paintStatsCard(HDC dc) {
                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
-        int sparkTop = g_statsCard.top + S(152);
+        int sparkTop = g_statsCard.top + S(146);
         RECT slR = {left, sparkTop, right, sparkTop + S(17)};
         drawTextIn(dc, L"帧率走势", slR, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawTextIn(dc, L"近 60 秒", slR, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);

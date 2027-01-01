@@ -45,6 +45,7 @@ v1.0 在 iQOO Z10 Turbo Pro / PocketNT 上日志停在 `[config] ... 同步=Pres
    - `[stage] 1/2 清屏并调用 Present(0,0)…`
    - `[stage] 1/2 Present 返回: 0x00000000`
    - `[stage] 2/2 首帧: 提交离屏分形 Draw(3)…`
+   - `[stage] 2/2 首帧: 离屏 Draw 已提交，提交全屏拷贝…`
    - `[stage] 2/2 首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)…`
    - `[stage] 2/2 首帧完成: ...`
    - 之后每秒出现 `[stat] ...`

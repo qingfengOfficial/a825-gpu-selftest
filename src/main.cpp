@@ -633,6 +633,10 @@ static void renderFrame() {
         g_windowStart = now;
         g_prevFrameTime = now;
         g_havePrev = true;
+    } else if (!g_havePrev) {
+        // 刚发生窗口 resize：不把 resize 间隔算成帧耗时。
+        g_prevFrameTime = now;
+        g_havePrev = true;
     } else {
         double ms = (now - g_prevFrameTime) * 1000.0;
         g_prevFrameTime = now;
@@ -677,7 +681,9 @@ static void renderFrame() {
     g_context->PSSetShader(g_ps, nullptr, 0);
     g_context->PSSetConstantBuffers(0, 1, &g_cb);
     if (firstFrame) logLine(L"[stage] 2/2 首帧: 提交离屏分形 Draw(3)…");
+    double frameStart = nowSec();
     g_context->Draw(3, 0);
+    if (firstFrame) logLine(L"[stage] 2/2 首帧: 离屏 Draw 已提交，提交全屏拷贝…");
 
     // 将离屏分形结果拉伸铺满整个窗口交换链，解决小视口只占左上角的问题。
     D3D11_VIEWPORT vpBack = {};
@@ -712,7 +718,7 @@ static void renderFrame() {
     double after = nowSec();
     if (firstFrame) {
         logf(L"[stage] 2/2 首帧完成: Present=%s 首帧总耗时=%.2f ms (含首次管线编译)",
-             formatHr(hr).c_str(), (after - now) * 1000.0);
+             formatHr(hr).c_str(), (after - frameStart) * 1000.0);
     }
     if (g_windowFrames > 0 && (after - g_windowStart) >= 1.0) {
         double winSec = after - g_windowStart;
@@ -826,7 +832,54 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         fg = C_TEXT;
     }
     fillRound(dc, r, S(10), fill, border);
-    drawTextIn(dc, text, r, fg, g_fontButton, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // Center icon + label together.
+    HGDIOBJ oldF = SelectObject(dc, g_fontButton);
+    SIZE ts = {};
+    GetTextExtentPoint32W(dc, text, (int)wcslen(text), &ts);
+    SelectObject(dc, oldF);
+    int iconW = S(14);
+    int gap = S(8);
+    int totalW = iconW + gap + ts.cx;
+    int startX = r.left + ((r.right - r.left) - totalW) / 2;
+    int cy = (r.top + r.bottom) / 2;
+    int ix = startX;
+    HPEN iconPen = CreatePen(PS_SOLID, std::max(1, S(2)), fg);
+    HBRUSH iconBrush = CreateSolidBrush(fg);
+    HGDIOBJ oldPen = SelectObject(dc, iconPen);
+    HGDIOBJ oldBrush = SelectObject(dc, iconBrush);
+    if (id == BTN_START) {
+        POINT tri[3] = {
+            {ix + S(2), cy - S(6)},
+            {ix + S(2), cy + S(6)},
+            {ix + S(12), cy}
+        };
+        Polygon(dc, tri, 3);
+    } else if (id == BTN_STOP) {
+        RoundRect(dc, ix + S(2), cy - S(5), ix + S(12), cy + S(5), S(3), S(3));
+    } else if (id == BTN_COPY) {
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, ix + S(1), cy - S(6), ix + S(9), cy + S(3), S(2), S(2));
+        RoundRect(dc, ix + S(5), cy - S(3), ix + S(13), cy + S(6), S(2), S(2));
+    } else if (id == BTN_OPEN) {
+        POINT folder[7] = {
+            {ix + S(1), cy - S(5)},
+            {ix + S(6), cy - S(5)},
+            {ix + S(8), cy - S(3)},
+            {ix + S(13), cy - S(3)},
+            {ix + S(13), cy + S(5)},
+            {ix + S(1), cy + S(5)},
+            {ix + S(1), cy - S(5)}
+        };
+        Polygon(dc, folder, 6);
+    }
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(iconPen);
+    DeleteObject(iconBrush);
+
+    RECT tr = {startX + iconW + gap, r.top, r.right - S(8), r.bottom};
+    drawTextIn(dc, text, tr, fg, g_fontButton, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 static COLORREF statusColor() {
@@ -1212,8 +1265,8 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-            mmi->ptMinTrackSize.x = S(900);
-            mmi->ptMinTrackSize.y = S(580);
+            mmi->ptMinTrackSize.x = S(960);
+            mmi->ptMinTrackSize.y = S(640);
             return 0;
         }
         case WM_ERASEBKGND:
@@ -1322,7 +1375,17 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                              suggested->bottom - suggested->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
             }
+            RECT crc;
+            GetClientRect(hwnd, &crc);
+            layoutControls(crc.right - crc.left, crc.bottom - crc.top);
+            if (g_d3dOk && g_render) {
+                RECT rrc;
+                GetClientRect(g_render, &rrc);
+                resizeSwap((UINT)std::max<LONG>(1, rrc.right - rrc.left),
+                           (UINT)std::max<LONG>(1, rrc.bottom - rrc.top));
+            }
             InvalidateRect(hwnd, nullptr, TRUE);
+            InvalidateRect(g_render, nullptr, FALSE);
             return 0;
         }
         case WM_DESTROY:

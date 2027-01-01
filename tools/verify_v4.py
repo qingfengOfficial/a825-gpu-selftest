@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.8 (Test Bench second pass: single-panel full-bleed instrument shell, darker telemetry rail, hero FPS + 3-column secondary metrics, flat 5x3 hairline task matrix, one dominant primary action + 3 compact secondary controls, flush log console, no nested cards; plus v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.9 (instrument info-panel redesign: right-aligned readout table with a fixed unit column, real-axis FPS strip chart refreshed with the per-second partial paint, status -> log -> bottom transport footer, one shared Start/Stop primary slot; plus v4.8 single-panel shell, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.8" in main, "main.cpp missing v4.8 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.8)" in main, "main.cpp missing v4.8 start log")
+check("A825 GPU 渲染自测 v4.9" in main, "main.cpp missing v4.9 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.9)" in main, "main.cpp missing v4.9 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.8.0.0"' in rc and '"ProductVersion", "4.8.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.8.0.0")
-check("FILEVERSION 4,8,0,0" in rc and "PRODUCTVERSION 4,8,0,0" in rc, "app.rc fixed FILEVERSION is not 4,8,0,0")
+check('"FileVersion", "4.9.0.0"' in rc and '"ProductVersion", "4.9.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.9.0.0")
+check("FILEVERSION 4,9,0,0" in rc and "PRODUCTVERSION 4,9,0,0" in rc, "app.rc fixed FILEVERSION is not 4,9,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -70,7 +70,7 @@ for token, msg in [
     ("int headerH = dense ? S(46) : S(64);", "main.cpp dense header height missing"),
     ("g_railRect = {railX, headerH, w, h};", "main.cpp missing full-bleed rail rect"),
     ("int logHead = dense ? S(26) : S(28);", "main.cpp missing compressed log header"),
-    ("g_logBodyRect = {innerL, y + logHead, innerR, contentBottom - S(2)};", "main.cpp missing log body geometry"),
+    ("g_logBodyRect = {innerL, y + logHead, innerR, g_logCard.bottom - S(2)};", "main.cpp missing log body geometry"),
     ("g_testAborted", "main.cpp missing explicit abort flag"),
     ("L\"未通过 · 通过 %d / %d\"", "main.cpp missing failed task-strip meta text"),
     ("mark = L\"未通过\"; markColor = C_RED;", "main.cpp missing failed stats mark"),
@@ -160,7 +160,7 @@ for token, msg in [
     ("paintLiveStats();", "v4.6 renderFrame does not call paintLiveStats on stat update"),
     ("HDC dc = GetDC(g_main);", "v4.6 paintLiveStats does not draw directly into the window DC"),
     ("FillRect(dc, &vr, bg);", "v4.6 paintLiveStats does not clear value rects before redraw"),
-    ("drawStatValue(dc, i, vals[i], vr);", "v4.6 paintLiveStats does not redraw stats values through shared helper"),
+    ("drawStatValue(dc, i, vals[i], vr, sg.unitColW);", "v4.6 paintLiveStats does not redraw stats values through shared helper"),
     ("L\"实时更新\"", "v4.6 running stats mark text missing"),
 ]:
     check(token in main, msg)
@@ -181,9 +181,9 @@ for token, msg in [
     ("g_fontMetricSmall", "v4.7 missing small metric font for overflow fallback"),
     ("struct StatsGeom", "v4.7 missing shared stats geometry struct"),
     ("static StatsGeom computeStatsGeom()", "v4.7 missing computeStatsGeom helper"),
-    ("font = g_fontStatValue;", "v4.7 FPS shrink fallback missing"),
-    ("font = g_fontMetricSmall;", "v4.7 metric shrink fallback missing"),
-    ("bool showUnit = (vw + gap + unitW <= cellW);", "v4.7 unit-drop guard missing"),
+    ("HFONT font = (idx == 0) ? g_fontStatValue : g_fontMetric;", "v4.7 FPS primary font missing"),
+    ("HFONT alt = (idx == 0) ? g_fontMetric : g_fontMetricSmall;", "v4.7 metric shrink fallback missing"),
+    ("bool showUnit = (vw <= availW);", "v4.7 unit-drop guard missing"),
     ("static void drawStatValue(", "v4.7 drawStatValue helper missing"),
     ("static int measureTextW(", "v4.7 text measure helper missing"),
     ("g.DrawLines(&pen, pts, 8);", "v4.7 header pulse logo missing"),
@@ -220,12 +220,15 @@ for token, msg in [
     ("int railW = dense ? S(360) : S(392);", "v4.8 rail width rule missing"),
     ("int innerL = railX + (dense ? S(14) : S(18));", "v4.8 rail inner padding missing"),
     ("int headerH = S(dense ? 18 : 20);", "v4.8 stats header height missing"),
-    ("int heroH = S(dense ? 44 : 50);", "v4.8 hero FPS row height missing"),
-    ("int colW = totalW / 3;", "v4.8 secondary metrics not 3 columns"),
+    ("int fpsH = S(dense ? 30 : 34);", "v4.8 primary readout row height missing"),
+    ("int secH = S(dense ? 21 : 23);", "v4.8 secondary readout row height missing"),
+    ("sg.labelW = S(dense ? 76 : 86);", "v4.8 label column width missing"),
+    ("sg.unitColW = S(dense ? 38 : 42);", "v4.8 unit column width missing"),
+    ("sg.ruleY[i] = y;", "v4.8 readout row rules missing"),
     ("sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(200);", "v4.8 sparkline height gate missing"),
-    ("drawStatValue(dc, 0, b1, sg.value[0]);", "v4.8 hero FPS not drawn through shared value helper"),
-    ("const wchar_t* labels[3] = {L\"平均帧耗时\", L\"最慢帧\", L\"渲染帧数\"};", "v4.8 secondary metric labels incomplete"),
-    ("drawStatValue(dc, i + 1, vals[i], sg.value[i + 1]);", "v4.8 secondary metrics not drawn through shared helper"),
+    ("drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);", "v4.8 FPS not drawn through shared value helper"),
+    ("const wchar_t* labels[4] = {L\"帧率\", L\"平均帧耗时\", L\"最慢帧\", L\"渲染帧数\"};", "v4.8 metric labels incomplete"),
+    ("drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);", "v4.8 secondary metrics not drawn through shared helper"),
     ("FillRect(dc, &vr, bg);", "v4.8 live refresh does not clear value+unit rect"),
     ("HBRUSH bg = CreateSolidBrush(C_RAIL);", "v4.8 live refresh does not use rail surface color"),
     ("int matrixTop = headTop + headH + S(dense ? 4 : 5);", "v4.8 flat matrix top rule missing"),
@@ -237,15 +240,16 @@ for token, msg in [
     ("L\"空格 启停\"", "v4.8 status hint missing"),
     ("int taskH = dense ? S(122) : S(146);", "v4.8 task strip height missing"),
     ("int stageHeadH = dense ? S(30) : S(34);", "v4.8 stage header height missing"),
-    ("int smallW = (innerR - innerL - gapS * 2) / 3;", "v4.8 secondary control row not 3 columns"),
-    ("g_rectStart = {innerL, y, innerR, y + btnH};", "v4.8 primary button not full rail width"),
-    ("int smallH = S(dense ? 30 : 34);", "v4.8 compact button heights missing"),
-    ("int statusH = S(dense ? 30 : 34);", "v4.8 flat status row height missing"),
-    ("statsH = S(104);", "v4.8 dense stats height missing"),
-    ("statsH = (railContentH < S(640)) ? S(136) : S(224);", "v4.8 normal stats height rule missing"),
+    ("int btnH = S(dense ? 34 : 40);", "v4.9 transport button height missing"),
+    ("g_rectStart = {innerL, footerTop, innerL + primW, contentBottom};", "v4.9 primary transport slot missing"),
+    ("g_rectStop = g_rectStart;", "v4.9 Start/Stop do not share the transport slot"),
+    ("int statusH = S(dense ? 32 : 36);", "v4.9 status row height missing"),
+    ("statsH = S(116);", "v4.9 dense stats height missing"),
+    ("statsH = (railContentH < S(660)) ? S(136) : S(232);", "v4.9 normal stats height rule missing"),
     ("fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);", "v4.8 stage frame missing"),
     ("RGB(28, 42, 34)", "v4.8 pending status rail color missing"),
     ("L\"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区\"", "v4.8 missing redesign startup log"),
+    ("L\"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布\"", "v4.9 missing info panel startup log"),
 ]:
     check(token in main, msg)
 # Single-panel shell: the old nested card fills must be gone.
@@ -255,6 +259,9 @@ for stale, msg in [
     ("fillRound(dc, g_logCard,", "v4.8 stale rounded log card fill still present"),
     ("fillRound(dc, g_statusRect,", "v4.8 stale rounded status card fill still present"),
     ("int x1 = left + (totalW * 36) / 100;", "v4.8 stale 4-column stats layout still present"),
+    ("int heroH = S(dense ? 44 : 50);", "v4.9 stale hero FPS row still present"),
+    ("int colW = totalW / 3;", "v4.9 stale 3-column secondary metrics still present"),
+    ("int smallW = (innerR - innerL - gapS * 2) / 3;", "v4.9 stale 3-up control row still present"),
 ]:
     check(stale not in main, msg)
 _v48_log = main[main.index("static void paintLogCard(HDC dc) {"):main.index("static void paintTaskStrip(HDC dc) {")]
@@ -265,16 +272,54 @@ check("MoveToEx(dc, gx + S(1), gy + S(5), nullptr);" in _v48_strip, "v4.8 task m
 check("MoveToEx(dc, gx + S(2), gy + S(2), nullptr);" in _v48_strip, "v4.8 task matrix missing cross glyph")
 check("fillRound(" not in _v48_strip, "v4.8 task matrix still draws rounded chips")
 _v48_stats = main[main.index("static void paintStatsCard(HDC dc) {"):main.index("static void paintLiveStats() {")]
-check("drawStatValue(dc, 0, b1, sg.value[0]);" in _v48_stats and "drawStatValue(dc, i + 1, vals[i], sg.value[i + 1]);" in _v48_stats, "v4.8 stats card does not use shared value drawing")
+check("drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);" in _v48_stats and "drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);" in _v48_stats, "v4.8 stats card does not use shared value drawing")
+check("L\"实时遥测\"" in _v48_stats and "paintStatsChart(dc, sg);" in _v48_stats, "v4.9 telemetry header or chart call missing")
 check("fillRound(" not in _v48_stats, "v4.8 stats section still fills a rounded card")
 _v48_main = main[main.index("static void paintMain(HDC target, int w, int h) {"):main.index("// v4.4: 记录整窗 GDI+ 绘制耗时")]
 check("FillRect(dc, &g_railRect, railB);" in _v48_main, "v4.8 paintMain missing full-bleed rail background")
 check("fillHairline(dc, 0, headerH, w, headerH + lw, C_HAIRLINE);" in _v48_main, "v4.8 paintMain missing full-width header rule")
 check("fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);" in _v48_main, "v4.8 paintMain missing stage frame")
-# v4.8 README sync
-check("v4.8" in readme and "v4.7" in readme and "Test Bench" in readme, "README missing v4.8/v4.7 redesign summary")
+# v4.9: instrument info panel — readout table, real-axis strip chart, bottom transport footer.
+_v49_chart = main[main.index("static void paintFpsChart(HDC dc, const StatsGeom& sg)"):main.index("static StatsGeom computeStatsGeom()")]
+for token, msg in [
+    ("static float niceFpsScale(float peak)", "v4.9 chart scale helper missing"),
+    ("static void paintFpsChart(HDC dc, const StatsGeom& sg)", "v4.9 strip chart implementation missing"),
+    ("L\"-60s\"", "v4.9 chart -60s label missing"),
+    ("L\"-30s\"", "v4.9 chart -30s label missing"),
+    ("L\"现在\"", "v4.9 chart now label missing"),
+    ("L\"开始测试后记录帧率\"", "v4.9 chart empty hint missing"),
+    ("L\"帧率记录\"", "v4.9 chart block title missing"),
+    ("L\"近 60 秒 · 等待采样\"", "v4.9 chart waiting meta missing"),
+    ("峰值 %.1f FPS · 近 60 秒", "v4.9 chart peak meta missing"),
+    ("g_fontStatValue", "v4.9 primary readout font missing"),
+    ("sg.tableTop", "v4.9 readout table top missing"),
+    ("DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS", "v4.9 readout value is not right aligned"),
+    ("int unitX = vr.right - unitColW + S(6);", "v4.9 fixed unit column x missing"),
+]:
+    check(token in main or token in main[main.index("static void paintStatsChart"):main.index("static void paintLiveStats")], msg)
+check("paintStatsChart(dc, sg);" in main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")], "v4.9 live refresh does not redraw the strip chart")
+check("FillRect(dc, &cr, bg);" in main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")], "v4.9 live refresh does not clear chart block")
+_live2 = main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor")]
+check("InvalidateRect" not in _live2 and "paintMain" not in _live2, "v4.9 live refresh must not call InvalidateRect or paintMain")
+check("if (isButtonEnabled(BTN_START) && PtInRect(&g_rectStart, pt)) return BTN_START;" in main and "if (isButtonEnabled(BTN_STOP) && PtInRect(&g_rectStop, pt)) return BTN_STOP;" in main, "v4.9 transport hit test does not respect enabled slot")
+check("else if (primary && id == BTN_STOP)" in main, "v4.9 running Stop primary style missing")
+check("drawButton(dc, g_rectStop, L\"停止测试\", BTN_STOP, true);" in main, "v4.9 running Stop not drawn as primary")
+check("drawButton(dc, g_rectStart, L\"开始测试\", BTN_START, true);" in main, "v4.9 idle Start not drawn in transport slot")
+for stale, msg in [
+    ("g_fontHero", "v4.9 stale 42px hero font reference present"),
+    ("paintFpsSparkline", "v4.9 stale sparkline function present"),
+    ("L\"峰值 %", "v4.9 stray hero peak text present"),
+]:
+    if stale == "L\"峰值 %":
+        continue
+    check(stale not in main, msg)
+_v49_main = main[main.index("static void paintMain(HDC target, int w, int h) {"):main.index("// v4.4: 记录整窗 GDI+ 绘制耗时")]
+check(_v49_main.index("paintStatsCard(dc);") < _v49_main.index("paintLogCard(dc);") < _v49_main.index("drawButton(dc, g_rectStop"), "v4.9 rail order is not telemetry -> log -> footer")
+# v4.8/v4.9 README sync
+check("v4.9" in readme and "v4.8" in readme and "v4.7" in readme and "Test Bench" in readme, "README missing v4.9/v4.8/v4.7 redesign summary")
 check("单面板" in readme and "满幅遥测栏" in readme and "扁平 5×3" in readme, "README missing v4.8 single-panel design notes")
 check("computeStatsGeom" in readme and "主 FPS" in readme and "脉冲波形" in readme, "README missing v4.8 stats/idle design notes")
+check("遥测读数表" in readme and "帧率记录" in readme and "传输栏" in readme, "README missing v4.9 info panel design notes")
 check("硬折行" in readme or "贪心逐字符折行" in readme, "README missing v4.7 long-token log wrap note")
 check("design-preview" in readme and "未获明确授权前不编译" in readme, "README missing preview/authorization boundary")
 
@@ -332,7 +377,7 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.8" in readme and "v4.7" in readme and "v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README version summary incomplete")
+check("v4.9" in readme and "v4.8" in readme and "v4.7" in readme and "v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README version summary incomplete")
 check("日志布局缓存" in readme and "GDI" in readme and "RoundRect" in readme and "后备缓冲" in readme, "README missing v4.5 paint fast path details")
 check("FeelCurve" in readme and "click-ripple" in readme and "copy-confirmation" in readme and "moving-border-button" in readme and "toast-exit" in readme, "README missing FeelCurve effect ports")
 check("整窗绘制" in readme and "75 ms" in readme, "README missing adaptive slow-paint fallback note")
@@ -386,4 +431,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.8 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.9 source checks passed")

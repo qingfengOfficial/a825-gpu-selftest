@@ -214,7 +214,6 @@ static HFONT g_fontButton = nullptr;
 static HFONT g_fontSmall = nullptr;
 static HFONT g_fontMono = nullptr;
 static HFONT g_fontIdleTitle = nullptr;
-static HFONT g_fontHero = nullptr;
 static HFONT g_fontMetric = nullptr;
 static HFONT g_fontMetricSmall = nullptr;
 static HFONT g_fontTaskName = nullptr;
@@ -1747,7 +1746,7 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.8) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.9) ===");
     logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -2511,7 +2510,6 @@ static void recreateFonts() {
     if (g_fontSmall) DeleteObject(g_fontSmall);
     if (g_fontMono) DeleteObject(g_fontMono);
     if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
-    if (g_fontHero) DeleteObject(g_fontHero);
     if (g_fontMetric) DeleteObject(g_fontMetric);
     if (g_fontMetricSmall) DeleteObject(g_fontMetricSmall);
     if (g_fontTaskName) DeleteObject(g_fontTaskName);
@@ -2525,7 +2523,7 @@ static void recreateFonts() {
     g_fontSmall = make(S(12), 400, L"Microsoft YaHei UI");
     g_fontMono = make(S(12), 400, L"Consolas");
     g_fontIdleTitle = make(S(20), 600, L"Microsoft YaHei UI");
-    g_fontHero = make(S(42), 700, L"Consolas");
+    // v4.9: readout table uses 24px for the primary FPS row and 17px for secondary rows.
     g_fontMetric = make(S(17), 700, L"Consolas");
     g_fontMetricSmall = make(S(12), 700, L"Consolas");
     g_fontTaskName = make(S(12), 500, L"Microsoft YaHei UI");
@@ -2695,8 +2693,9 @@ static bool isButtonEnabled(int id) {
 
 static int hitButton(int x, int y) {
     POINT pt = {x, y};
-    if (PtInRect(&g_rectStart, pt)) return BTN_START;
-    if (PtInRect(&g_rectStop, pt)) return BTN_STOP;
+    // v4.9: Start and Stop share one transport slot; only the enabled one answers hit tests.
+    if (isButtonEnabled(BTN_START) && PtInRect(&g_rectStart, pt)) return BTN_START;
+    if (isButtonEnabled(BTN_STOP) && PtInRect(&g_rectStop, pt)) return BTN_STOP;
     if (PtInRect(&g_rectCopy, pt)) return BTN_COPY;
     if (PtInRect(&g_rectOpen, pt)) return BTN_OPEN;
     return BTN_NONE;
@@ -3004,10 +3003,10 @@ static void drawButtonRipple(HDC dc, const RECT& r, int id, bool primary, bool d
     if (radius < 1.0f) return;
     float fade = 1.0f - t;
     fade = fade * fade;
-    int peak = primary ? 48 : (danger ? 55 : 46);
+    int peak = danger ? 55 : (primary ? 48 : 46);
     BYTE a = (BYTE)std::max(0, std::min(255, (int)(peak * fade + 0.5f)));
-    COLORREF col = primary ? C_ACCENT_INK
-                           : (danger ? RGB(255, 180, 170) : RGB(255, 200, 150));
+    COLORREF col = danger ? RGB(255, 208, 200)
+                           : (primary ? C_ACCENT_INK : RGB(255, 200, 150));
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
@@ -3029,7 +3028,8 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     float h = animate ? g_btnHotAnim[slot] : (hot ? 1.0f : 0.0f);
     float p = animate ? g_btnPressAnim[slot] : ((pressed && hot) ? 1.0f : 0.0f);
     if (!enabled) { h = 0.0f; p = 0.0f; }
-    bool compact = (id != BTN_START) && ((r.bottom - r.top) <= S(36));
+    // v4.9: transport row buttons share one height, so compact typography follows height only.
+    bool compact = (r.bottom - r.top) <= S(36);
     COLORREF fill, border, fg;
     if (!enabled) {
         if (quiet || id == BTN_STOP) {
@@ -3043,6 +3043,12 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
             border = RGB(28, 40, 33);
             fg = RGB(104, 122, 110);
         }
+    } else if (primary && id == BTN_STOP) {
+        // v4.9: while a run is active, Stop is the only primary transport action: solid
+        // crimson with light ink, clearly destructive but not the orange Start brand.
+        fill = mixColor(mixColor(RGB(168, 54, 47), RGB(193, 68, 59), h), RGB(132, 38, 33), p);
+        border = mixColor(RGB(214, 94, 84), RGB(236, 120, 109), h);
+        fg = RGB(255, 240, 236);
     } else if (primary) {
         fill = mixColor(mixColor(C_ACCENT, C_ACCENT_HOT, h), C_ACCENT_PRESS, p);
         border = fill;
@@ -3073,7 +3079,7 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         border = mixColor(border, RGB(52, 126, 80), copyMix * 0.85f);
         fg = mixColor(fg, C_GREEN, copyMix * 0.92f);
     }
-    int corner = S(id == BTN_START ? kBorderCornerPx : 8);
+    int corner = S(primary ? kBorderCornerPx : 8);
     fillRound(dc, r, corner, fill, border);
 
     // Center icon + label together; the pair settles down 1px while pressed (pointer-down feedback).
@@ -3181,7 +3187,8 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     if (enabled && g_showFocus && g_focusButton == id) {
         int haloGrow = compact ? S(3) : S(5);
         RECT halo = {r.left - haloGrow, r.top - haloGrow, r.right + haloGrow, r.bottom + haloGrow};
-        strokeRound(dc, halo, corner + haloGrow, RGB(132, 76, 38), (float)std::max(1, S(1)));
+        COLORREF haloCol = (id == BTN_STOP) ? RGB(116, 52, 46) : RGB(132, 76, 38);
+        strokeRound(dc, halo, corner + haloGrow, haloCol, (float)std::max(1, S(1)));
         int grow = compact ? S(2) : S(3);
         RECT ring = {r.left - grow, r.top - grow, r.right + grow, r.bottom + grow};
         strokeRound(dc, ring, corner + grow, C_TEXT, (float)std::max(1, S(2)));
@@ -3203,33 +3210,106 @@ static COLORREF statusColor() {
     return C_BLUE;
 }
 
-static void paintFpsSparkline(HDC dc, const RECT& plot) {
+// v4.9: instrument readout geometry. Primary FPS and the three secondary readings live in one
+// right-aligned register table (label / value / fixed unit column), not a hero-number card.
+// The strip chart below gets its own block only when the rail is tall enough.
+struct StatsGeom {
+    int headerTop;
+    int headerBot;
+    int tableTop;
+    int tableBottom;
+    int labelW;
+    int unitColW;
+    RECT label[4];
+    RECT value[4];      // full right region (number + fixed unit column) for clearing/redraw
+    RECT row[4];
+    int ruleY[4];       // table top rule + separators before rows 1..3
+    RECT chartBlock;    // entire chart section including top hairline
+    RECT chartTitle;
+    RECT chartMeta;
+    RECT chartPlot;
+    RECT chartFoot;
+    bool rich;
+};
+
+// v4.9: instrument strip chart helpers. The chart has real y/x axes (current scale max,
+// midpoint, 0; -60s/-30s/now) so it reads as a measurement record rather than a decorative
+// sparkline under a hero metric. Scale snaps to 1/2/2.5/5/10 * 10^n.
+static float niceFpsScale(float peak) {
+    float raw = std::max(10.0f, peak * 1.15f);
+    float p = std::pow(10.0f, std::floor(std::log10(raw)));
+    if (!(p > 0.0f)) p = 1.0f;
+    float n = raw / p;
+    if (n <= 1.0f) n = 1.0f;
+    else if (n <= 2.0f) n = 2.0f;
+    else if (n <= 2.5f) n = 2.5f;
+    else if (n <= 5.0f) n = 5.0f;
+    else n = 10.0f;
+    return n * p;
+}
+
+static void formatScaleTick(float v, wchar_t* out, int cap) {
+    if (v >= 10.0f) swprintf_s(out, cap, L"%.0f", v);
+    else swprintf_s(out, cap, L"%.1f", v);
+}
+
+static void paintFpsChart(HDC dc, const StatsGeom& sg) {
+    const RECT& plot = sg.chartPlot;
     int baseH = std::max(1, S(1));
-    fillHairline(dc, plot.left, plot.bottom - baseH, plot.right, plot.bottom, C_HAIRLINE);
-    if (plot.bottom - plot.top < S(8)) return;
+    fillHairline(dc, plot.left, plot.bottom, plot.right, plot.bottom + baseH, C_HAIRLINE);
+
+    // Time axis labels live in their own footer row under the baseline.
+    if (sg.chartFoot.bottom > sg.chartFoot.top) {
+        RECT fl = {sg.chartFoot.left, sg.chartFoot.top, sg.chartFoot.left + S(48), sg.chartFoot.bottom};
+        RECT fm = {sg.chartFoot.left + S(48), sg.chartFoot.top, sg.chartFoot.right - S(48), sg.chartFoot.bottom};
+        RECT fr = {sg.chartFoot.right - S(48), sg.chartFoot.top, sg.chartFoot.right, sg.chartFoot.bottom};
+        drawTextIn(dc, L"-60s", fl, C_DIM, g_fontMono, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, L"-30s", fm, C_DIM, g_fontMono, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, L"现在", fr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
     if (g_fpsHistCount < 2) {
-        RECT hint = {plot.left, plot.top, plot.right, plot.bottom - baseH};
-        drawTextIn(dc, L"开始测试后显示帧率走势", hint, C_DIM, g_fontStatLabel,
+        RECT hint = {plot.left, plot.top, plot.right, plot.bottom};
+        drawTextIn(dc, L"开始测试后记录帧率", hint, C_DIM, g_fontStatLabel,
                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
-    // Two faint reference lines give the FPS trace an instrument-grid rhythm without noise.
-    for (int k = 1; k <= 2; ++k) {
-        int gy = plot.top + (plot.bottom - plot.top) * k / 3;
-        fillHairline(dc, plot.left, gy, plot.right, gy + baseH, C_HAIRLINE);
+    float peak = 0.0f;
+    for (int i = 0; i < g_fpsHistCount; ++i) peak = std::max(peak, g_fpsHist[i]);
+    float maxScale = niceFpsScale(peak);
+
+    int midY = plot.bottom - (plot.bottom - plot.top) / 2;
+    fillHairline(dc, plot.left, plot.top, plot.right, plot.top + baseH, RGB(23, 35, 29));
+    fillHairline(dc, plot.left, midY, plot.right, midY + baseH, RGB(23, 35, 29));
+    wchar_t topTxt[16], midTxt[16];
+    formatScaleTick(maxScale, topTxt, 16);
+    formatScaleTick(maxScale * 0.5f, midTxt, 16);
+    int axisL = plot.left - S(30);
+    RECT at = {axisL, plot.top - S(3), plot.left - S(5), plot.top + S(9)};
+    RECT am = {axisL, midY - S(3), plot.left - S(5), midY + S(9)};
+    RECT ab = {axisL, plot.bottom - S(8), plot.left - S(5), plot.bottom + S(4)};
+    drawTextIn(dc, topTxt, at, C_DIM, g_fontMono, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    drawTextIn(dc, midTxt, am, C_DIM, g_fontMono, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    drawTextIn(dc, L"0", ab, C_DIM, g_fontMono, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    // Short tick marks on the time baseline (no full vertical grid to keep the plot calm).
+    for (int k = 1; k <= 3; ++k) {
+        int tx = plot.left + (plot.right - plot.left) * k / 4;
+        fillHairline(dc, tx, plot.bottom - S(4), tx, plot.bottom, RGB(34, 51, 42));
     }
-    float maxV = 0.01f;
-    for (int i = 0; i < g_fpsHistCount; ++i) maxV = std::max(maxV, g_fpsHist[i]);
-    float maxScale = maxV * 1.15f;
+
+    float top = (float)(plot.top + S(2));
+    float bottom = (float)(plot.bottom - S(1));
     float x0 = (float)plot.left;
     float x1 = (float)(plot.right - S(2));
-    float top = (float)(plot.top + S(2));
-    float bottom = (float)(plot.bottom - S(5));
     Gdiplus::PointF pts[kFpsHistMax];
+    // Newest sample stays on the "现在" edge; older samples extend leftwards across the
+    // 60-second window, so an early run never pretends its first seconds happened at -60s.
+    float stepX = (x1 - x0) / (float)(kFpsHistMax - 1);
     for (int i = 0; i < g_fpsHistCount; ++i) {
-        float x = x0 + (x1 - x0) * (float)i / (float)(kFpsHistMax - 1);
+        float x = x1 - stepX * (float)(g_fpsHistCount - 1 - i);
         float y = bottom - (bottom - top) * (g_fpsHist[i] / maxScale);
         if (y < top) y = top;
+        if (y > bottom) y = bottom;
         pts[i] = Gdiplus::PointF(x, y);
     }
     Gdiplus::Graphics g(dc);
@@ -3240,37 +3320,19 @@ static void paintFpsSparkline(HDC dc, const RECT& plot) {
     for (int i = 0; i < g_fpsHistCount; ++i) poly[i + 1] = pts[i];
     poly[g_fpsHistCount + 1] = Gdiplus::PointF(pts[g_fpsHistCount - 1].X, bottom);
     Gdiplus::LinearGradientBrush area(Gdiplus::PointF(0, bottom), Gdiplus::PointF(0, top),
-                                      Gdiplus::Color(8, 112, 199, 255), Gdiplus::Color(58, 112, 199, 255));
+                                      Gdiplus::Color(6, 112, 199, 255), Gdiplus::Color(38, 112, 199, 255));
     g.FillPolygon(&area, poly, g_fpsHistCount + 2);
-    Gdiplus::Pen pen(Gdiplus::Color(255, 112, 199, 255), std::max(1.0f, S(2) * 0.75f));
+    Gdiplus::Pen pen(Gdiplus::Color(255, 112, 199, 255), std::max(1.25f, S(1.5f)));
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     g.DrawLines(&pen, pts, g_fpsHistCount);
-    float r = std::max(2.0f, S(3) * 0.75f);
-    Gdiplus::SolidBrush halo(Gdiplus::Color(52, 112, 199, 255));
-    float hr = r * 2.3f;
-    g.FillEllipse(&halo, pts[g_fpsHistCount - 1].X - hr, pts[g_fpsHistCount - 1].Y - hr, hr * 2, hr * 2);
+    float r = std::max(1.8f, S(2.6f) * 0.75f);
+    Gdiplus::PointF last = pts[g_fpsHistCount - 1];
+    Gdiplus::SolidBrush halo(Gdiplus::Color(48, 112, 199, 255));
+    float hr = r * 2.2f;
+    g.FillEllipse(&halo, last.X - hr, last.Y - hr, hr * 2, hr * 2);
     Gdiplus::SolidBrush dot(Gdiplus::Color(255, 238, 244, 238));
-    g.FillEllipse(&dot, pts[g_fpsHistCount - 1].X - r, pts[g_fpsHistCount - 1].Y - r, r * 2, r * 2);
+    g.FillEllipse(&dot, last.X - r, last.Y - r, r * 2, r * 2);
 }
-
-// v4.8: shared telemetry geometry for the hero FPS readout, the 3-column secondary metrics
-// and the embedded sparkline. Both the boundary paint and the per-second partial refresh use
-// this so labels, unit suffixes and values stay pixel-aligned without duplicating layout math.
-struct StatsGeom {
-    RECT label[3];
-    RECT value[4];   // [0] = hero FPS (number + unit), [1..3] = secondary metrics
-    int sepX[2];
-    int sepTop;
-    int sepBot;
-    int headerTop;
-    int headerBot;
-    int heroTop;
-    int heroBottom;
-    int metricsTop;
-    int metricsBottom;
-    int sparkTop;
-    bool rich;
-};
 
 static StatsGeom computeStatsGeom() {
     StatsGeom sg = {};
@@ -3281,32 +3343,33 @@ static StatsGeom computeStatsGeom() {
     int headerH = S(dense ? 18 : 20);
     sg.headerTop = top;
     sg.headerBot = top + headerH;
-    sg.heroTop = sg.headerBot + S(dense ? 2 : 4);
-    int heroH = S(dense ? 44 : 50);
-    sg.heroBottom = sg.heroTop + heroH;
-    sg.value[0] = {left, sg.heroTop, right, sg.heroBottom};
-    sg.metricsTop = sg.heroBottom + S(dense ? 2 : 4);
-    int metricsH = S(dense ? 38 : 40);
-    sg.metricsBottom = sg.metricsTop + metricsH;
-
-    int totalW = std::max(1, right - left);
-    int colW = totalW / 3;
-    int xs[4] = {left, left + colW, left + colW * 2, right};
-    int labelTop = sg.metricsTop + S(dense ? 1 : 2);
-    int labelBot = labelTop + S(13);
-    int valTop = labelBot + S(dense ? 0 : 1);
-    for (int i = 0; i < 3; ++i) {
-        int cellL = xs[i] + (i == 0 ? 0 : S(dense ? 10 : 12));
-        int cellR = xs[i + 1] - (i == 2 ? 0 : S(6));
-        if (cellR <= cellL + S(8)) cellR = cellL + S(8);
-        sg.label[i] = {cellL, labelTop, cellR, labelBot};
-        sg.value[i + 1] = {cellL, valTop, cellR, sg.metricsBottom};
-        if (i > 0) sg.sepX[i - 1] = xs[i] - S(1);
+    sg.tableTop = sg.headerBot + S(2);
+    sg.labelW = S(dense ? 76 : 86);
+    sg.unitColW = S(dense ? 38 : 42);
+    int fpsH = S(dense ? 30 : 34);
+    int secH = S(dense ? 21 : 23);
+    int heights[4] = {fpsH, secH, secH, secH};
+    int y = sg.tableTop;
+    for (int i = 0; i < 4; ++i) {
+        sg.row[i] = {left, y, right, y + heights[i]};
+        sg.label[i] = {left, y, left + sg.labelW, y + heights[i]};
+        sg.value[i] = {left + sg.labelW, y, right, y + heights[i]};
+        sg.ruleY[i] = y;
+        y += heights[i];
     }
-    sg.sepTop = sg.metricsTop + S(5);
-    sg.sepBot = sg.metricsBottom - S(3);
+    sg.tableBottom = y;
     sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(200);
-    sg.sparkTop = sg.metricsBottom + S(10);
+    if (sg.rich) {
+        sg.chartBlock = {left, sg.tableBottom + S(6), right, g_statsCard.bottom};
+        int titleTop = sg.chartBlock.top + S(6);
+        sg.chartTitle = {left, titleTop, left + S(88), titleTop + S(18)};
+        sg.chartMeta = {sg.chartTitle.right, titleTop, right, titleTop + S(18)};
+        int plotTop = sg.chartTitle.bottom + S(6);
+        int plotBottom = g_statsCard.bottom - S(16);
+        if (plotBottom < plotTop + S(18)) plotBottom = plotTop + S(18);
+        sg.chartPlot = {left + S(30), plotTop, right, plotBottom};
+        sg.chartFoot = {sg.chartPlot.left, plotBottom + S(1), right, g_statsCard.bottom - S(2)};
+    }
     return sg;
 }
 
@@ -3341,50 +3404,64 @@ static void drawSignalDot(HDC dc, int cx, int cy, COLORREF col, COLORREF surface
     DeleteObject(b);
 }
 
-// v4.8: draw one numeric readout. The unit suffix belongs to the value rectangle, so the
-// per-second partial refresh clears both number and unit in one fill and no stale glyph can
-// survive when a value shrinks. Over-wide readings step down to the small mono face and, if
-// still too wide, drop the unit (the label above still names the quantity). Digits are never
-// truncated except as an absolute last resort.
-static void drawStatValue(HDC dc, int idx, const wchar_t* text, const RECT& vr) {
+// v4.9: draw one register-table readout. Values are right-aligned in a fixed number column
+// and units sit in a fixed left-aligned unit column so decimal points and unit baselines line
+// up across rows. Over-wide numbers step down a font size; only if still too wide do they
+// borrow the unit column and drop the unit. Digits are never truncated except as a last resort.
+static void drawStatValue(HDC dc, int idx, const wchar_t* text, const RECT& vr, int unitColW) {
     bool dense = g_denseLayout;
     COLORREF valColor = (idx == 0) ? (g_running ? C_TEXT : RGB(224, 236, 227))
                                    : (g_running ? C_TEXT2 : RGB(190, 206, 194));
-    int cellW = std::max(1, (int)(vr.right - vr.left));
     const wchar_t* unit = (idx == 0) ? L"FPS" : (idx == 3 ? L"帧" : L"ms");
-    HFONT unitFont = (idx == 0) ? g_fontMono : g_fontStatLabel;
-    HFONT font = (idx == 0) ? g_fontHero : g_fontMetric;
-    bool shrunk = false;
-    int unitW = measureTextW(dc, unitFont, unit);
-    int gap = S(idx == 0 ? 5 : 4);
+    HFONT font = (idx == 0) ? g_fontStatValue : g_fontMetric;
+    int unitX = vr.right - unitColW + S(6);
+    int valueRight = vr.right - unitColW - S(4);
+    int availW = std::max(1, valueRight - vr.left);
     int vw = measureTextW(dc, font, text);
-    if (vw + gap + unitW > cellW) {
-        if (idx == 0) {
-            int altW = measureTextW(dc, g_fontStatValue, text);
-            if (altW < vw) { font = g_fontStatValue; vw = altW; shrunk = true; }
-        } else {
-            int altW = measureTextW(dc, g_fontMetricSmall, text);
-            if (altW < vw) { font = g_fontMetricSmall; vw = altW; shrunk = true; }
-        }
+    if (vw > availW) {
+        HFONT alt = (idx == 0) ? g_fontMetric : g_fontMetricSmall;
+        int altW = measureTextW(dc, alt, text);
+        if (altW < vw) { font = alt; vw = altW; }
     }
-    bool showUnit = (vw + gap + unitW <= cellW);
-    drawTextIn(dc, text, vr, valColor, font,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    bool showUnit = (vw <= availW);
+    RECT numR = {vr.left, vr.top, showUnit ? valueRight : vr.right, vr.bottom};
+    drawTextIn(dc, text, numR, valColor, font, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (showUnit) {
-        int unitX = vr.left + vw + gap;
-        int dy = (idx == 0) ? S(shrunk ? 7 : (dense ? 10 : 12)) : S(dense ? 3 : 4);
+        int dy = (idx == 0) ? S(dense ? 2 : 3) : S(2);
         RECT ur = {unitX, vr.top + dy, vr.right, vr.bottom + dy};
-        drawTextIn(dc, unit, ur, C_DIM, unitFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, unit, ur, C_DIM, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
+}
+
+static void paintStatsChart(HDC dc, const StatsGeom& sg) {
+    if (!sg.rich) return;
+    int lw = std::max(1, S(1));
+    fillHairline(dc, sg.chartBlock.left, sg.chartBlock.top,
+                 sg.chartBlock.right, sg.chartBlock.top + lw, C_HAIRLINE);
+    drawTextIn(dc, L"帧率记录", sg.chartTitle, C_MUTED, g_fontStatLabel,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (g_fpsHistCount >= 2) {
+        float peak = 0.0f;
+        for (int i = 0; i < g_fpsHistCount; ++i) peak = std::max(peak, g_fpsHist[i]);
+        wchar_t peakText[64];
+        swprintf_s(peakText, L"峰值 %.1f FPS · 近 60 秒", peak);
+        drawTextIn(dc, peakText, sg.chartMeta, C_DIM, g_fontStatLabel,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        drawTextIn(dc, L"近 60 秒 · 等待采样", sg.chartMeta, C_DIM, g_fontStatLabel,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    paintFpsChart(dc, sg);
 }
 
 static void paintStatsCard(HDC dc) {
     StatsGeom sg = computeStatsGeom();
     int left = g_statsCard.left;
     int right = g_statsCard.right;
+    int lw = std::max(1, S(1));
 
     RECT titleR = {left, sg.headerTop, left + S(96), sg.headerBot};
-    drawTextIn(dc, L"实时性能", titleR, C_MUTED, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    drawTextIn(dc, L"实时遥测", titleR, C_MUTED, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Status mark mirrors the real run state (running / passed / failed / aborted / idle).
     int touchedCount = 0;
@@ -3412,49 +3489,33 @@ static void paintStatsCard(HDC dc) {
     int dotCy = (sg.headerTop + sg.headerBot) / 2;
     drawSignalDot(dc, dotCx, dotCy, markColor == C_MUTED ? C_DIM : markColor, C_RAIL);
 
+    // Horizontal rules: one above the table and one before each secondary row.
+    for (int i = 0; i < 4; ++i) {
+        fillHairline(dc, left, sg.ruleY[i], right, sg.ruleY[i] + lw, C_HAIRLINE);
+    }
+
+    const wchar_t* labels[4] = {L"帧率", L"平均帧耗时", L"最慢帧", L"渲染帧数"};
     wchar_t b1[32], b2[32], b3[32], b4[32];
     swprintf_s(b1, L"%.1f", g_statFps);
     swprintf_s(b2, L"%.2f", g_statAvgMs);
     swprintf_s(b3, L"%.2f", g_statMaxMs);
     swprintf_s(b4, L"%llu", (unsigned long long)g_statFrames);
-    drawStatValue(dc, 0, b1, sg.value[0]);
-
-    // Secondary metrics sit under the hero number on one hairline, separated by quiet rules.
-    int lw = std::max(1, S(1));
-    fillHairline(dc, left, sg.metricsTop, right, sg.metricsTop + lw, C_HAIRLINE);
-    const wchar_t* labels[3] = {L"平均帧耗时", L"最慢帧", L"渲染帧数"};
+    for (int i = 0; i < 4; ++i) {
+        COLORREF labelCol = (i == 0) ? C_MUTED : C_DIM;
+        drawTextIn(dc, labels[i], sg.label[i], labelCol, g_fontStatLabel,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    drawStatValue(dc, 0, b1, sg.value[0], sg.unitColW);
     const wchar_t* vals[3] = {b2, b3, b4};
     for (int i = 0; i < 3; ++i) {
-        drawTextIn(dc, labels[i], sg.label[i], C_DIM, g_fontStatLabel,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        drawStatValue(dc, i + 1, vals[i], sg.value[i + 1]);
+        drawStatValue(dc, i + 1, vals[i], sg.value[i + 1], sg.unitColW);
     }
-    for (int i = 0; i < 2; ++i) {
-        fillHairline(dc, sg.sepX[i], sg.sepTop, sg.sepX[i] + lw, sg.sepBot, C_HAIRLINE);
-    }
-
-    if (sg.rich) {
-        fillHairline(dc, left, sg.sparkTop, right, sg.sparkTop + lw, C_HAIRLINE);
-        RECT slR = {left, sg.sparkTop + S(6), left + S(120), sg.sparkTop + S(22)};
-        drawTextIn(dc, L"帧率走势", slR, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT spr = {left + S(120), sg.sparkTop + S(6), right, sg.sparkTop + S(22)};
-        if (g_fpsHistCount >= 2) {
-            float peak = 0.0f;
-            for (int i = 0; i < g_fpsHistCount; ++i) peak = std::max(peak, g_fpsHist[i]);
-            wchar_t peakText[48];
-            swprintf_s(peakText, L"峰值 %.1f FPS", peak);
-            drawTextIn(dc, peakText, spr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        } else {
-            drawTextIn(dc, L"近 60 秒", spr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        }
-        RECT plot = {left, sg.sparkTop + S(24), right, g_statsCard.bottom - S(2)};
-        if (plot.bottom - plot.top >= S(12)) paintFpsSparkline(dc, plot);
-    }
+    paintStatsChart(dc, sg);
 }
 
-// v4.6/v4.8: 实时性能数值局部刷新。运行期每秒 [stat] 更新后调用：只把性能区的 4 个
-// 数值矩形（含单位后缀）用 GDI 局部重绘到窗口 DC（实色 C_RAIL 底），不调用
-// InvalidateRect，也不触发整窗绘制；标签、分隔线与任务条带仍由任务边界整窗同步刷新。
+// v4.6/v4.9: 实时遥测局部刷新。运行期每秒 [stat] 更新后调用：直绘窗口 DC，只清/重画
+// 4 行读数的数值+单位列，以及右侧帧率记录的全部图形区域（含峰值/坐标）；不触发整窗
+// 重绘。标签、行分隔线、状态行与日志仍由任务边界整窗同步刷新。
 static void paintLiveStats() {
     if (!g_main || !g_running) return;
     HDC dc = GetDC(g_main);
@@ -3470,7 +3531,12 @@ static void paintLiveStats() {
     for (int i = 0; i < 4; ++i) {
         RECT vr = sg.value[i];
         FillRect(dc, &vr, bg);
-        drawStatValue(dc, i, vals[i], vr);
+        drawStatValue(dc, i, vals[i], vr, sg.unitColW);
+    }
+    if (sg.rich) {
+        RECT cr = sg.chartBlock;
+        FillRect(dc, &cr, bg);
+        paintStatsChart(dc, sg);
     }
     DeleteObject(bg);
     ReleaseDC(g_main, dc);
@@ -3987,15 +4053,8 @@ static void paintMain(HDC target, int w, int h) {
                  g_taskStripRect.right, g_taskStripRect.top + lw, C_HAIRLINE);
     paintTaskStrip(dc);
 
-    // ----- Right rail: telemetry / actions / status / log (separated by hairlines) -----
+    // ----- Right rail: telemetry / status / log / transport footer (hairline separated) -----
     paintStatsCard(dc);
-
-    int sepY = (g_statsCard.bottom + g_rectStart.top) / 2;
-    fillHairline(dc, g_rectStart.left, sepY, g_rectStart.right, sepY + lw, C_HAIRLINE);
-    drawButton(dc, g_rectStart, L"开始测试", BTN_START, true);
-    drawButton(dc, g_rectStop, L"停止测试", BTN_STOP, false);
-    drawButton(dc, g_rectCopy, L"复制日志", BTN_COPY, false, true);
-    drawButton(dc, g_rectOpen, L"打开目录", BTN_OPEN, false, true);
 
     {
         fillHairline(dc, g_statusRect.left, g_statusRect.top,
@@ -4050,6 +4109,20 @@ static void paintMain(HDC target, int w, int h) {
 
     fillHairline(dc, g_logCard.left, g_logCard.top, g_logCard.right, g_logCard.top + lw, C_HAIRLINE);
     paintLogCard(dc);
+
+    // v4.9: transport footer at the bottom of the rail. Start (idle, orange) and Stop
+    // (running, solid crimson) share one primary slot, followed by two quiet utilities.
+    {
+        int footerRuleY = g_rectStart.top - S(dense ? 4 : 6);
+        fillHairline(dc, g_rectStart.left, footerRuleY, g_rectOpen.right, footerRuleY + lw, C_HAIRLINE);
+        if (g_running) {
+            drawButton(dc, g_rectStop, L"停止测试", BTN_STOP, true);
+        } else {
+            drawButton(dc, g_rectStart, L"开始测试", BTN_START, true);
+        }
+        drawButton(dc, g_rectCopy, L"复制日志", BTN_COPY, false, true);
+        drawButton(dc, g_rectOpen, L"打开目录", BTN_OPEN, false, true);
+    }
 
     // v4.4 FeelCurve toast-exit: 220ms slide-in from -16px, 2600ms hold, 190ms slide-out to
     // +16px with fade. Snaps to static during a benchmark run, with reduced motion, or when
@@ -4301,40 +4374,46 @@ static void layoutControls(int w, int h) {
                    std::max(1, (int)(g_renderRect.bottom - g_renderRect.top)), TRUE);
     }
 
-    // Right rail: telemetry block, one dominant primary action + 3 compact secondary
-    // controls, a flat status row and the log console. No stacked cards.
+    // v4.9 right rail: readout table (+ strip chart when tall) -> status -> log -> transport footer.
+    // Telemetry stays unbroken at the top and the action bar sits at the bottom edge like a bench console.
     int innerL = railX + (dense ? S(14) : S(18));
     int innerR = w - (dense ? S(14) : S(18));
     int railContentH = contentBottom - contentTop;
     int statsH;
     if (dense) {
-        statsH = S(104);   // header 18 + hero 44 + metrics 34 + small gaps
+        statsH = S(116);   // header 18 + table rows 30/21/21/21 + top gap
     } else {
-        statsH = (railContentH < S(640)) ? S(136) : S(224);
+        statsH = (railContentH < S(660)) ? S(136) : S(232);
     }
     g_statsCard = {innerL, contentTop, innerR, contentTop + statsH};
 
     int y = g_statsCard.bottom + S(dense ? 8 : 12);
-    int btnH = S(dense ? 40 : 46);
-    g_rectStart = {innerL, y, innerR, y + btnH};
-    y += btnH + S(dense ? 5 : 8);
-
-    int smallH = S(dense ? 30 : 34);
-    int gapS = S(dense ? 5 : 8);
-    int smallW = (innerR - innerL - gapS * 2) / 3;
-    g_rectStop = {innerL, y, innerL + smallW, y + smallH};
-    g_rectCopy = {innerL + smallW + gapS, y, innerL + smallW * 2 + gapS, y + smallH};
-    g_rectOpen = {innerL + smallW * 2 + gapS * 2, y, innerR, y + smallH};
-    y += smallH + S(dense ? 6 : 10);
-
-    int statusH = S(dense ? 30 : 34);
+    int statusH = S(dense ? 32 : 36);
     g_statusRect = {innerL, y, innerR, y + statusH};
     y += statusH + S(dense ? 6 : 10);
 
-    g_logCard = {innerL, y, innerR, contentBottom};
+    // Transport footer anchored to the bottom; the log console takes all remaining height.
+    int btnH = S(dense ? 34 : 40);
+    int footerTop = contentBottom - btnH;
+    int footerGap = S(dense ? 8 : 12);
+    g_logCard = {innerL, y, innerR, footerTop - footerGap};
     int logHead = dense ? S(26) : S(28);
-    g_logBodyRect = {innerL, y + logHead, innerR, contentBottom - S(2)};
+    if (g_logCard.bottom < g_logCard.top + logHead + S(18)) {
+        g_logCard.bottom = g_logCard.top + logHead + S(18);
+    }
+    g_logBodyRect = {innerL, y + logHead, innerR, g_logCard.bottom - S(2)};
     if (g_logBodyRect.bottom <= g_logBodyRect.top) g_logBodyRect.bottom = g_logBodyRect.top + 1;
+
+    int footerGapX = S(dense ? 6 : 8);
+    int innerW = innerR - innerL;
+    int primW = (innerW * 42) / 100;
+    if (primW < S(112)) primW = std::min(innerW, S(112));
+    g_rectStart = {innerL, footerTop, innerL + primW, contentBottom};
+    g_rectStop = g_rectStart;
+    int secL = innerL + primW + footerGapX;
+    int secW = std::max(1, (innerR - secL - footerGapX) / 2);
+    g_rectCopy = {secL, footerTop, secL + secW, contentBottom};
+    g_rectOpen = {secL + secW + footerGapX, footerTop, innerR, contentBottom};
 }
 
 static const RECT& buttonRectFor(int id) {
@@ -4793,7 +4872,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.8",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.9",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4819,8 +4898,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.8 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.9 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
+    logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {
@@ -4898,7 +4978,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (g_fontSmall) DeleteObject(g_fontSmall);
     if (g_fontMono) DeleteObject(g_fontMono);
     if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
-    if (g_fontHero) DeleteObject(g_fontHero);
     if (g_fontMetric) DeleteObject(g_fontMetric);
     if (g_fontMetricSmall) DeleteObject(g_fontMetricSmall);
     if (g_fontTaskName) DeleteObject(g_fontTaskName);

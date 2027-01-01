@@ -66,6 +66,38 @@ enum ButtonId : int {
     BTN_OPEN = 4
 };
 
+// Built-in benchmark plan: every task has a fixed duration, and the whole suite stops by itself.
+struct TestTaskDef {
+    const wchar_t* name;       // short label shown in the task strip
+    const wchar_t* desc;       // one-line description for the log
+    int iterations;            // fractal loop count (ignored for clearOnly)
+    float renderScale;         // offscreen scale relative to the 960x540 fit
+    float duration;            // seconds
+    bool clearOnly;            // only clear + Present
+    bool alternateScale;       // alternate renderScale between 100% and 50% every second
+};
+
+static const TestTaskDef kTestTasks[] = {
+    {L"呈现检查",   L"清屏 + Present(0,0) 冒烟检查",       1,  0.5f, 2.0f,  true,  false},
+    {L"分形·低",    L"分形渲染 8 次迭代",                  8,  1.0f, 4.0f,  false, false},
+    {L"分形·标准",  L"分形渲染 12 次迭代",                    12, 1.0f, 8.0f,  false, false},
+    {L"分形·重载",  L"分形渲染 24 次迭代",                    24, 1.0f, 5.0f,  false, false},
+    {L"缩放切换",   L"离屏渲染区 100% ↔ 50% 切换",            12, 1.0f, 4.0f,  false, true},
+    {L"持续稳定",   L"标准负载持续运行",                      12, 1.0f, 10.0f, false, false},
+};
+static const int kTestTaskCount = (int)(sizeof(kTestTasks) / sizeof(kTestTasks[0]));
+
+struct TaskResultInfo {
+    bool touched;
+    bool completed;
+    bool passed;
+    double seconds;
+    double avgFps;
+    double avgMs;
+    double maxMs;
+    unsigned long long frames;
+};
+
 struct FrameCB {
     float time;
     float iterations;
@@ -89,12 +121,14 @@ static HFONT g_fontMono = nullptr;
 static HFONT g_fontIdleTitle = nullptr;
 static HFONT g_fontHero = nullptr;
 static HFONT g_fontMetric = nullptr;
+static HFONT g_fontTaskName = nullptr;
 
 static HCURSOR g_cursorHand = nullptr;
 static float g_scale = 1.0f;
 
 static RECT g_canvasCard = {};
 static RECT g_renderRect = {};
+static RECT g_taskStripRect = {};
 static RECT g_statsCard = {};
 static RECT g_rectStart = {};
 static RECT g_rectStop = {};
@@ -147,7 +181,25 @@ static UINT g_backH = 0;
 static UINT g_renderW = 0;
 static UINT g_renderH = 0;
 static int g_iterations = 12;
-static int g_stage = 0;
+static float g_taskScale = 1.0f;
+static bool g_taskActive = false;
+static int g_taskIndex = -1;
+static double g_taskStartT = 0.0;
+static double g_taskLastUiTick = 0.0;
+static unsigned long long g_taskFrames = 0;
+static double g_taskSumMs = 0.0;
+static double g_taskMinMs = 1e9;
+static double g_taskMaxMs = 0.0;
+static bool g_taskClearOnly = false;
+static bool g_taskAltScale = false;
+static bool g_taskAltHigh = true;
+static double g_taskLastSwitchT = 0.0;
+static int g_taskSwitches = 0;
+static bool g_fractalFirst = true;
+static bool g_testCompleted = false;
+static int g_testPassed = 0;
+static double g_testWallStart = 0.0;
+static TaskResultInfo g_taskResults[8];
 static const UINT kMaxRenderW = 960;
 static const UINT kMaxRenderH = 540;
 static D3D_FEATURE_LEVEL g_featureLevel = (D3D_FEATURE_LEVEL)0;
@@ -379,8 +431,32 @@ static void updateRenderSize() {
     UINT bh = std::max<UINT>(1, g_backH);
     double scale = std::min(1.0, std::min((double)kMaxRenderW / (double)bw,
                                           (double)kMaxRenderH / (double)bh));
+    double ts = (double)g_taskScale;
+    if (ts < 0.25) ts = 0.25;
+    if (ts > 1.0) ts = 1.0;
+    scale *= ts;
     g_renderW = std::max<UINT>(1, (UINT)(bw * scale));
     g_renderH = std::max<UINT>(1, (UINT)(bh * scale));
+}
+
+// Rebuild the offscreen target after a per-task render scale change.
+static bool applyTaskRenderSize() {
+    if (!g_d3dOk || !g_device || !g_context) return false;
+    UINT oldW = g_renderW;
+    UINT oldH = g_renderH;
+    updateRenderSize();
+    if (oldW == g_renderW && oldH == g_renderH && g_offTex != nullptr) return false;
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_context->OMSetRenderTargets(1, &nullRtv, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_context->PSSetShaderResources(0, 1, &nullSrv);
+    HRESULT hr = createOffscreenTarget();
+    if (FAILED(hr)) {
+        logf(L"[d3d] 重建离屏目标失败 (%ux%u): %s", g_renderW, g_renderH, formatHr(hr).c_str());
+        return false;
+    }
+    logf(L"[d3d] 离屏渲染区切换: %ux%u", g_renderW, g_renderH);
+    return true;
 }
 
 static bool initD3D(HWND hwnd) {
@@ -549,6 +625,20 @@ static void resizeSwap(UINT w, UINT h) {
     logf(L"[d3d] ResizeBuffers 完成: 输出=%ux%u 离屏渲染区=%ux%u", g_backW, g_backH, g_renderW, g_renderH);
 }
 
+static void resetWindowCounters(double now) {
+    g_windowStart = now;
+    g_windowFrames = 0;
+    g_windowSumMs = 0;
+    g_windowMinMs = 1e9;
+    g_windowMaxMs = 0;
+}
+
+static void resetWindowStats(double now) {
+    resetWindowCounters(now);
+    g_prevFrameTime = now;
+    g_havePrev = true;
+}
+
 static void resetStats() {
     g_havePrev = false;
     g_prevFrameTime = 0;
@@ -569,7 +659,24 @@ static void resetStats() {
     g_statFrames = 0;
     g_fpsHistCount = 0;
     memset(g_fpsHist, 0, sizeof(g_fpsHist));
+    g_taskFrames = 0;
+    g_taskSumMs = 0;
+    g_taskMinMs = 1e9;
+    g_taskMaxMs = 0;
+    g_testPassed = 0;
+    g_testCompleted = false;
+    g_taskIndex = -1;
+    g_taskActive = false;
+    g_taskSwitches = 0;
+    g_taskScale = 1.0f;
+    g_taskClearOnly = false;
+    g_taskAltScale = false;
+    g_fractalFirst = true;
+    memset(g_taskResults, 0, sizeof(g_taskResults));
 }
+
+static void finishAllTests(bool aborted, bool deviceLost);
+static void beginTask(int idx);
 
 static void startTest() {
     if (g_running) return;
@@ -581,37 +688,137 @@ static void startTest() {
     resetStats();
     g_running = true;
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
-    g_stage = 0;
-    logLine(L"=== 开始 GPU 渲染自测 (v1.6) ===");
-    logf(L"[config] 迭代=%d 渲染区=%ux%u 输出=%ux%u 同步=Present(0,0) 渲染目标=BGRA8",
-         g_iterations, g_renderW, g_renderH, g_backW, g_backH);
-    logLine(L"[stage] 1/2 将先做清屏 + Present(0,0) 检查，再做分形 shader 渲染");
+    g_testWallStart = nowSec();
+    g_testStart = g_testWallStart;
+    logLine(L"=== 开始 GPU 渲染自测 (v2.0) ===");
+    logf(L"[config] 任务数=%d 预计=33.0s 输出=%ux%u 同步=Present(0,0) 渲染目标=BGRA8",
+         kTestTaskCount, g_backW, g_backH);
+    logLine(L"[task] 计划: 1 呈现检查(2s) → 2 分形·低(4s) → 3 分形·标准(8s) → 4 分形·重载(5s) → 5 缩放切换(4s) → 6 持续稳定(10s)");
+    logLine(L"[task] 全部任务结束后自动停止并输出汇总，可随时点击「停止测试」中止");
     flushLogFile();
-    updateHeader(L"运行中 · 阶段 1/2 清屏检查");
+    beginTask(0);
+}
+
+static void taskProgress(int& done, int& total, double& frac) {
+    total = kTestTaskCount;
+    done = 0;
+    for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].completed) done++;
+    frac = 0.0;
+    if (g_running && g_taskActive && g_taskIndex >= 0 && g_taskIndex < kTestTaskCount) {
+        double d = kTestTasks[g_taskIndex].duration;
+        double e = nowSec() - g_taskStartT;
+        if (e < 0) e = 0;
+        if (e > d) e = d;
+        frac = d > 0.0 ? e / d : 0.0;
+    }
+}
+
+static void beginTask(int idx) {
+    if (!g_running) return;
+    if (idx >= kTestTaskCount) {
+        finishAllTests(false, false);
+        return;
+    }
+    const TestTaskDef& d = kTestTasks[idx];
+    g_taskIndex = idx;
+    g_taskActive = true;
+    double now = nowSec();
+    g_taskStartT = now;
+    g_taskLastUiTick = now;
+    g_taskLastSwitchT = now;
+    g_taskFrames = 0;
+    g_taskSumMs = 0;
+    g_taskMinMs = 1e9;
+    g_taskMaxMs = 0;
+    g_iterations = d.iterations;
+    g_taskClearOnly = d.clearOnly;
+    g_taskAltScale = d.alternateScale;
+    g_taskAltHigh = true;
+    g_taskSwitches = 0;
+    g_taskScale = d.alternateScale ? 1.0f : d.renderScale;
+    if (g_d3dOk) applyTaskRenderSize();
+    resetWindowStats(now);
+
+    wchar_t buf[128];
+    swprintf_s(buf, L"运行中 · 任务 %d/%d %s", idx + 1, kTestTaskCount, d.name);
+    updateHeader(buf);
+    logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，迭代=%d，渲染区=%ux%u",
+         idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_iterations, g_renderW, g_renderH);
+    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+}
+
+static void completeTask(bool aborted) {
+    if (!g_taskActive || g_taskIndex < 0 || g_taskIndex >= kTestTaskCount) return;
+    const TestTaskDef& d = kTestTasks[g_taskIndex];
+    double dur = nowSec() - g_taskStartT;
+    if (dur <= 0.0) dur = 0.001;
+    TaskResultInfo& r = g_taskResults[g_taskIndex];
+    r.touched = true;
+    r.completed = !aborted;
+    r.seconds = dur;
+    r.frames = g_taskFrames;
+    r.avgFps = g_taskFrames > 0 ? (double)g_taskFrames / dur : 0.0;
+    r.avgMs = g_taskFrames > 0 ? g_taskSumMs / (double)g_taskFrames : 0.0;
+    r.maxMs = g_taskMaxMs;
+    r.passed = !aborted && g_taskFrames > 0 && g_d3dOk;
+    if (r.passed) {
+        g_testPassed++;
+        logf(L"[result] %d/%d %s 通过: %.2fs 帧数=%llu 平均FPS=%.2f 平均帧耗时=%.2f ms 最大=%.2f ms",
+             g_taskIndex + 1, kTestTaskCount, d.name, dur, r.frames, r.avgFps, r.avgMs, r.maxMs);
+    } else {
+        logf(L"[result] %d/%d %s %s: %.2fs 帧数=%llu", g_taskIndex + 1, kTestTaskCount, d.name,
+             aborted ? L"中止" : L"失败", dur, r.frames);
+    }
+    g_taskActive = false;
+}
+
+static void finishAllTests(bool aborted, bool deviceLost) {
+    if (!g_running) return;
+    if (g_taskActive) completeTask(aborted);
+    g_taskActive = false;
+    g_running = false;
+    if (g_showFocus && g_focusButton == BTN_STOP) g_focusButton = BTN_START;
+    g_pressedButton = BTN_NONE;
+    g_taskScale = 1.0f;
+    if (g_d3dOk && !deviceLost) applyTaskRenderSize();
+
+    int done = 0;
+    for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].completed) done++;
+    g_testCompleted = !aborted && done == kTestTaskCount && g_testPassed == kTestTaskCount;
+    double dur = nowSec() - g_testStart;
+    if (g_totalFrames > 0 && dur > 0.0) {
+        double avg = g_totalSumMs / (double)g_totalFrames;
+        double fps = (double)g_totalFrames / dur;
+        logf(L"[summary] %s 任务=%d/%d 通过=%d 总时长=%.2fs 渲染帧数=%llu 平均FPS=%.2f 平均帧耗时=%.2f ms 最小=%.2f ms 最大=%.2f ms",
+             aborted ? L"手动中止" : L"自动完成", done, kTestTaskCount, g_testPassed, dur,
+             (unsigned long long)g_totalFrames, fps, avg,
+             g_totalMinMs < 1e8 ? g_totalMinMs : 0.0, g_totalMaxMs);
+    } else {
+        logf(L"[summary] %s 任务=%d/%d 通过=%d 总时长=%.2fs 渲染帧数=0",
+             aborted ? L"手动中止" : L"自动完成", done, kTestTaskCount, g_testPassed, dur);
+    }
+    flushLogFile();
+
+    if (aborted) {
+        wchar_t buf[96];
+        swprintf_s(buf, L"已%s · 完成 %d/%d 项", deviceLost ? L"中止(设备错误)" : L"中止", done, kTestTaskCount);
+        updateHeader(buf);
+    } else if (g_testCompleted) {
+        wchar_t buf[96];
+        swprintf_s(buf, L"测试完成 · %d/%d 项通过", g_testPassed, kTestTaskCount);
+        updateHeader(buf);
+    } else {
+        wchar_t buf[96];
+        swprintf_s(buf, L"测试结束 · 通过 %d/%d 项", g_testPassed, kTestTaskCount);
+        updateHeader(buf);
+    }
+    if (g_render) InvalidateRect(g_render, nullptr, FALSE);
+    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void stopTest() {
     if (!g_running) return;
-    g_running = false;
-    if (g_showFocus && g_focusButton == BTN_STOP) g_focusButton = BTN_START;
-    g_pressedButton = BTN_NONE;
-    double dur = nowSec() - g_testStart;
-    if (g_totalFrames > 0 && dur > 0) {
-        double avg = g_totalSumMs / (double)g_totalFrames;
-        double fps = (double)g_totalFrames / dur;
-        logf(L"[summary] 帧数=%llu 时长=%.2fs 平均FPS=%.2f 平均帧耗时=%.2f ms 最小=%.2f ms 最大=%.2f ms",
-             (unsigned long long)g_totalFrames, dur, fps, avg, g_totalMinMs, g_totalMaxMs);
-        g_statFps = fps;
-        g_statAvgMs = avg;
-        g_statMaxMs = g_totalMaxMs;
-        g_statFrames = g_frames;
-    } else {
-        logLine(L"[summary] 未记录到有效帧");
-        g_statFrames = g_frames;
-    }
-    flushLogFile();
-    updateHeader(L"已停止 · 可重新开始测试");
-    if (g_render) InvalidateRect(g_render, nullptr, FALSE);
+    finishAllTests(true, false);
 }
 
 static void handleDeviceLost(HRESULT hr) {
@@ -620,7 +827,8 @@ static void handleDeviceLost(HRESULT hr) {
         HRESULT reason = g_device->GetDeviceRemovedReason();
         logf(L"[error] GetDeviceRemovedReason=%s", formatHr(reason).c_str());
     }
-    stopTest();
+    if (g_running) finishAllTests(true, true);
+    else stopTest();
     g_d3dOk = false;
     updateHeader(L"设备错误/丢失 · 请重启应用");
     if (g_render) InvalidateRect(g_render, nullptr, FALSE);
@@ -630,134 +838,148 @@ static void renderFrame() {
     if (!g_d3dOk || !g_running || !g_device || !g_context || !g_swap || !g_rtv ||
         !g_offRtv || !g_offSrv || !g_psCopy || !g_samp) return;
     if (g_renderW == 0 || g_renderH == 0) return;
+    if (!g_taskActive || g_taskIndex < 0 || g_taskIndex >= kTestTaskCount) return;
 
     const float clearColor[4] = {0.04f, 0.05f, 0.08f, 1.0f};
 
-    if (g_stage == 0) {
-        logLine(L"[stage] 1/2 清屏并调用 Present(0,0)…");
-        g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
-        g_context->ClearRenderTargetView(g_rtv, clearColor);
-        logLine(L"[stage] 清屏已提交，等待 Present(0,0) 返回…");
-        HRESULT phr = g_swap->Present(0, 0);
-        logf(L"[stage] 1/2 Present 返回: %s", formatHr(phr).c_str());
-        if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
-            handleDeviceLost(phr);
-            return;
-        }
-        if (FAILED(phr)) {
-            logf(L"[error] Present(0,0) 失败: %s", formatHr(phr).c_str());
-            stopTest();
-            return;
-        }
-        g_stage = 1;
-        logLine(L"[stage] 2/2 开始分形 shader 渲染（渲染区上限 960x540）");
-        updateHeader(L"运行中 · 分形 shader 渲染");
+    // Hard safety ceiling: a benchmark run can never be unbounded.
+    double now = nowSec();
+    if (now - g_testStart > 120.0) {
+        logLine(L"[task] 触发总时长保护 (120s)，自动结束测试");
+        finishAllTests(true, false);
         return;
     }
 
-    double now = nowSec();
-    bool firstFrame = (g_frames == 0);
-    if (firstFrame) {
-        g_testStart = now;
-        g_windowStart = now;
-        g_prevFrameTime = now;
-        g_havePrev = true;
-    } else if (!g_havePrev) {
-        // 刚发生窗口 resize：不把 resize 间隔算成帧耗时。
-        g_prevFrameTime = now;
-        g_havePrev = true;
-    } else {
+    if (g_havePrev) {
         double ms = (now - g_prevFrameTime) * 1000.0;
-        g_prevFrameTime = now;
-        if (ms < 0) ms = 0;
+        if (ms < 0.0) ms = 0.0;
         g_windowFrames++;
-        g_totalFrames++;
+        g_frames++;
         g_windowSumMs += ms;
-        g_totalSumMs += ms;
         if (ms < g_windowMinMs) g_windowMinMs = ms;
         if (ms > g_windowMaxMs) g_windowMaxMs = ms;
-        if (ms < g_totalMinMs) g_totalMinMs = ms;
-        if (ms > g_totalMaxMs) g_totalMaxMs = ms;
+        g_taskFrames++;
+        g_taskSumMs += ms;
+        if (ms < g_taskMinMs) g_taskMinMs = ms;
+        if (ms > g_taskMaxMs) g_taskMaxMs = ms;
+        if (!g_taskClearOnly) {
+            g_totalFrames++;
+            g_totalSumMs += ms;
+            if (ms < g_totalMinMs) g_totalMinMs = ms;
+            if (ms > g_totalMaxMs) g_totalMaxMs = ms;
+        }
     }
-    g_frames++;
+    g_prevFrameTime = now;
+    g_havePrev = true;
 
-    double elapsed = now - g_testStart;
-    FrameCB cbData;
-    cbData.time = (float)elapsed;
-    cbData.iterations = (float)g_iterations;
-    cbData.resX = (float)g_renderW;
-    cbData.resY = (float)g_renderH;
-
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (SUCCEEDED(g_context->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        memcpy(mapped.pData, &cbData, sizeof(cbData));
-        g_context->Unmap(g_cb, 0);
-    }
-
-    D3D11_VIEWPORT vpOff = {};
-    vpOff.TopLeftX = 0;
-    vpOff.TopLeftY = 0;
-    vpOff.Width = (float)g_renderW;
-    vpOff.Height = (float)g_renderH;
-    vpOff.MinDepth = 0.0f;
-    vpOff.MaxDepth = 1.0f;
-    g_context->RSSetViewports(1, &vpOff);
-    g_context->OMSetRenderTargets(1, &g_offRtv, nullptr);
-
-    g_context->ClearRenderTargetView(g_offRtv, clearColor);
-    g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    g_context->VSSetShader(g_vs, nullptr, 0);
-    g_context->PSSetShader(g_ps, nullptr, 0);
-    g_context->PSSetConstantBuffers(0, 1, &g_cb);
-    if (firstFrame) logLine(L"[stage] 2/2 首帧: 提交离屏分形 Draw(3)…");
+    HRESULT hr = S_OK;
     double frameStart = nowSec();
-    g_context->Draw(3, 0);
-    if (firstFrame) logLine(L"[stage] 2/2 首帧: 离屏 Draw 已提交，提交全屏拷贝…");
+    if (g_taskClearOnly) {
+        g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+        g_context->ClearRenderTargetView(g_rtv, clearColor);
+        hr = g_swap->Present(0, 0);
+    } else {
+        FrameCB cbData;
+        cbData.time = (float)(now - g_testStart);
+        cbData.iterations = (float)g_iterations;
+        cbData.resX = (float)g_renderW;
+        cbData.resY = (float)g_renderH;
 
-    // 将离屏分形结果拉伸铺满整个窗口交换链，解决小视口只占左上角的问题。
-    D3D11_VIEWPORT vpBack = {};
-    vpBack.TopLeftX = 0;
-    vpBack.TopLeftY = 0;
-    vpBack.Width = (float)g_backW;
-    vpBack.Height = (float)g_backH;
-    vpBack.MinDepth = 0.0f;
-    vpBack.MaxDepth = 1.0f;
-    g_context->RSSetViewports(1, &vpBack);
-    g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
-    ID3D11ShaderResourceView* srv = g_offSrv;
-    g_context->PSSetShaderResources(0, 1, &srv);
-    g_context->PSSetSamplers(0, 1, &g_samp);
-    g_context->PSSetShader(g_psCopy, nullptr, 0);
-    g_context->Draw(3, 0);
-    ID3D11ShaderResourceView* nullSrv = nullptr;
-    g_context->PSSetShaderResources(0, 1, &nullSrv);
-    if (firstFrame) logLine(L"[stage] 2/2 首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)…");
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (SUCCEEDED(g_context->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            memcpy(mapped.pData, &cbData, sizeof(cbData));
+            g_context->Unmap(g_cb, 0);
+        }
 
-    HRESULT hr = g_swap->Present(0, 0);
+        D3D11_VIEWPORT vpOff = {};
+        vpOff.TopLeftX = 0;
+        vpOff.TopLeftY = 0;
+        vpOff.Width = (float)g_renderW;
+        vpOff.Height = (float)g_renderH;
+        vpOff.MinDepth = 0.0f;
+        vpOff.MaxDepth = 1.0f;
+        g_context->RSSetViewports(1, &vpOff);
+        g_context->OMSetRenderTargets(1, &g_offRtv, nullptr);
+
+        g_context->ClearRenderTargetView(g_offRtv, clearColor);
+        g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        g_context->VSSetShader(g_vs, nullptr, 0);
+        g_context->PSSetShader(g_ps, nullptr, 0);
+        g_context->PSSetConstantBuffers(0, 1, &g_cb);
+        if (g_fractalFirst) logLine(L"[stage] 分形首帧: 提交离屏分形 Draw(3)…");
+        g_context->Draw(3, 0);
+
+        // 将离屏分形结果拉伸铺满整个窗口交换链，解决小视口只占左上角的问题。
+        D3D11_VIEWPORT vpBack = {};
+        vpBack.TopLeftX = 0;
+        vpBack.TopLeftY = 0;
+        vpBack.Width = (float)g_backW;
+        vpBack.Height = (float)g_backH;
+        vpBack.MinDepth = 0.0f;
+        vpBack.MaxDepth = 1.0f;
+        g_context->RSSetViewports(1, &vpBack);
+        g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+        ID3D11ShaderResourceView* srv = g_offSrv;
+        g_context->PSSetShaderResources(0, 1, &srv);
+        g_context->PSSetSamplers(0, 1, &g_samp);
+        g_context->PSSetShader(g_psCopy, nullptr, 0);
+        g_context->Draw(3, 0);
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        g_context->PSSetShaderResources(0, 1, &nullSrv);
+        if (g_fractalFirst) logLine(L"[stage] 分形首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)…");
+
+        hr = g_swap->Present(0, 0);
+    }
+
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         handleDeviceLost(hr);
         return;
     }
     if (FAILED(hr)) {
         logf(L"[error] Present 失败: %s", formatHr(hr).c_str());
-        stopTest();
+        finishAllTests(true, false);
         return;
     }
 
     double after = nowSec();
-    if (firstFrame) {
-        logf(L"[stage] 2/2 首帧完成: Present=%s 首帧总耗时=%.2f ms (含首次管线编译)",
+    if (g_fractalFirst && !g_taskClearOnly) {
+        logf(L"[stage] 分形首帧完成: Present=%s 首帧耗时=%.2f ms (含首次管线编译)",
              formatHr(hr).c_str(), (after - frameStart) * 1000.0);
-        // 首帧含管线编译，已单独报告；从首帧结束起算后续帧间隔，避免污染第一秒 max。
+        g_fractalFirst = false;
+        // 首帧含管线编译，已单独报告；从首帧结束起算后续帧间隔，避免污染后续 max。
         g_prevFrameTime = after;
     }
+
+    // Task 5: alternate the offscreen render size between 100% and 50% every second.
+    if (g_taskAltScale && (after - g_taskLastSwitchT) >= 1.0) {
+        g_taskAltHigh = !g_taskAltHigh;
+        g_taskScale = g_taskAltHigh ? 1.0f : 0.5f;
+        g_taskLastSwitchT = after;
+        g_taskSwitches++;
+        applyTaskRenderSize();
+        logf(L"[task] 缩放切换 #%d: 渲染区=%ux%u → 输出=%ux%u (PSCopy 拉伸)",
+             g_taskSwitches, g_renderW, g_renderH, g_backW, g_backH);
+        resetWindowStats(after);
+        if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+    }
+
+    const TestTaskDef& cur = kTestTasks[g_taskIndex];
+    if (after - g_taskStartT >= cur.duration) {
+        int finished = g_taskIndex;
+        completeTask(false);
+        if (finished + 1 >= kTestTaskCount) finishAllTests(false, false);
+        else beginTask(finished + 1);
+        return;
+    }
+
     if (g_windowFrames > 0 && (after - g_windowStart) >= 1.0) {
         double winSec = after - g_windowStart;
         double fps = (double)g_windowFrames / winSec;
         double avg = g_windowSumMs / (double)g_windowFrames;
-        logf(L"[stat] t=%.1fs fps=%.1f avg=%.2fms min=%.2fms max=%.2fms frames=%llu iter=%d res=%ux%u out=%ux%u",
-             after - g_testStart, fps, avg, g_windowMinMs, g_windowMaxMs,
-             (unsigned long long)g_windowFrames, g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+        logf(L"[stat] t=%.1fs task=%d/%d fps=%.1f avg=%.2fms min=%.2fms max=%.2fms frames=%llu iter=%d res=%ux%u out=%ux%u",
+             after - g_testStart, g_taskIndex + 1, kTestTaskCount, fps, avg,
+             g_windowMinMs, g_windowMaxMs, (unsigned long long)g_windowFrames,
+             g_iterations, g_renderW, g_renderH, g_backW, g_backH);
         g_statFps = fps;
         g_statAvgMs = avg;
         g_statMaxMs = g_windowMaxMs;
@@ -769,11 +991,10 @@ static void renderFrame() {
             g_fpsHist[kFpsHistMax - 1] = (float)fps;
         }
         InvalidateRect(g_main, nullptr, FALSE);
-        g_windowStart = after;
-        g_windowFrames = 0;
-        g_windowSumMs = 0;
-        g_windowMinMs = 1e9;
-        g_windowMaxMs = 0;
+        resetWindowCounters(after);
+    } else if (after - g_taskLastUiTick >= 0.25) {
+        g_taskLastUiTick = after;
+        if (g_main) InvalidateRect(g_main, &g_taskStripRect, FALSE);
     }
 }
 
@@ -795,6 +1016,7 @@ static void recreateFonts() {
     if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
     if (g_fontHero) DeleteObject(g_fontHero);
     if (g_fontMetric) DeleteObject(g_fontMetric);
+    if (g_fontTaskName) DeleteObject(g_fontTaskName);
     g_fontTitle = make(S(27), 600, L"Microsoft YaHei UI");
     g_fontSubtitle = make(S(13), 400, L"Microsoft YaHei UI");
     g_fontCardTitle = make(S(14), 600, L"Microsoft YaHei UI");
@@ -807,6 +1029,7 @@ static void recreateFonts() {
     g_fontIdleTitle = make(S(16), 600, L"Microsoft YaHei UI");
     g_fontHero = make(S(38), 700, L"Consolas");
     g_fontMetric = make(S(17), 700, L"Consolas");
+    g_fontTaskName = make(S(12), 600, L"Microsoft YaHei UI");
 }
 
 static void initGdiplus() {
@@ -1002,8 +1225,10 @@ static COLORREF statusColor() {
     if (g_statusText.find(L"错误") != std::wstring::npos ||
         g_statusText.find(L"丢失") != std::wstring::npos ||
         g_statusText.find(L"失败") != std::wstring::npos) return C_RED;
-    if (g_statusText.find(L"运行中") != std::wstring::npos) return C_GREEN;
+    if (g_statusText.find(L"中止") != std::wstring::npos) return C_AMBER;
     if (g_statusText.find(L"停止") != std::wstring::npos) return C_AMBER;
+    if (g_statusText.find(L"运行中") != std::wstring::npos) return C_GREEN;
+    if (g_statusText.find(L"完成") != std::wstring::npos) return C_GREEN;
     return C_BLUE;
 }
 
@@ -1058,18 +1283,18 @@ static void paintStatsCard(HDC dc) {
     drawTextIn(dc, L"实时性能", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Live indicator drawn as a vector dot (no font-dependent bullet glyph).
-    std::wstring mark = g_running ? L"实时采样" : L"等待开始";
+    std::wstring mark = g_running ? L"实时采样" : (g_testCompleted ? L"全部通过" : L"等待开始");
     SIZE ms = {};
     HGDIOBJ oldFM = SelectObject(dc, g_fontSmall);
     GetTextExtentPoint32W(dc, mark.c_str(), (int)mark.size(), &ms);
     SelectObject(dc, oldFM);
     RECT markR = {right - ms.cx, g_statsCard.top + S(9), right, g_statsCard.top + S(32)};
-    drawTextIn(dc, mark, markR, g_running ? C_GREEN : C_MUTED, g_fontSmall,
+    drawTextIn(dc, mark, markR, (g_running || g_testCompleted) ? C_GREEN : C_MUTED, g_fontSmall,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     int dotD = S(6);
     int dotX = right - ms.cx - S(6) - dotD;
     int dotY = (g_statsCard.top + S(9) + g_statsCard.top + S(32)) / 2 - dotD / 2;
-    HBRUSH dotBrush = CreateSolidBrush(g_running ? C_GREEN : C_DIM);
+    HBRUSH dotBrush = CreateSolidBrush((g_running || g_testCompleted) ? C_GREEN : C_DIM);
     HGDIOBJ oldDot = SelectObject(dc, dotBrush);
     HGDIOBJ oldDotPen = SelectObject(dc, GetStockObject(NULL_PEN));
     Ellipse(dc, dotX, dotY, dotX + dotD, dotY + dotD);
@@ -1252,6 +1477,126 @@ static void paintLogCard(HDC dc) {
     }
 }
 
+static void paintTaskStrip(HDC dc) {
+    const RECT& sr = g_taskStripRect;
+    int sw = sr.right - sr.left;
+    int sh = sr.bottom - sr.top;
+    if (sw < S(160) || sh < S(40)) return;
+
+    RECT titleR = {sr.left + S(2), sr.top, sr.left + S(100), sr.top + S(20)};
+    drawTextIn(dc, L"测试任务", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    int done = 0, total = 0;
+    double frac = 0.0;
+    taskProgress(done, total, frac);
+    bool anyTouched = false;
+    for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].touched) anyTouched = true;
+
+    wchar_t meta[96];
+    COLORREF metaColor = C_DIM;
+    if (g_running && g_taskIndex >= 0 && g_taskIndex < kTestTaskCount) {
+        swprintf_s(meta, L"任务 %d / %d · %d%%", g_taskIndex + 1, kTestTaskCount, (int)(frac * 100.0 + 0.5));
+        metaColor = C_BLUE;
+    } else if (g_testCompleted) {
+        swprintf_s(meta, L"全部完成 · %d / %d 通过", g_testPassed, kTestTaskCount);
+        metaColor = C_GREEN;
+    } else if (anyTouched && !g_running) {
+        swprintf_s(meta, L"已中止 · 完成 %d / %d", done, kTestTaskCount);
+        metaColor = C_AMBER;
+    } else {
+        swprintf_s(meta, L"共 %d 项 · 约 33 秒", kTestTaskCount);
+    }
+    RECT metaR = {titleR.right, sr.top, sr.right - S(2), sr.top + S(20)};
+    drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    const int cols = 3;
+    const int gapX = S(8);
+    const int gapY = S(6);
+    int top = sr.top + S(25);
+    int chipW = (sw - gapX * (cols - 1)) / cols;
+    int chipH = std::min(S(31), (sr.bottom - top - gapY) / 2);
+    if (chipW < S(80) || chipH < S(18)) return;
+
+    for (int i = 0; i < kTestTaskCount; ++i) {
+        int row = i / cols;
+        int col = i % cols;
+        RECT r = {sr.left + col * (chipW + gapX), top + row * (chipH + gapY), 0, 0};
+        r.right = r.left + chipW;
+        r.bottom = r.top + chipH;
+
+        const TaskResultInfo& res = g_taskResults[i];
+        bool active = g_running && g_taskIndex == i;
+        bool passed = res.touched && res.passed;
+        bool failed = res.touched && !res.passed;
+
+        COLORREF fill = C_TILE, border = C_TILE_BORDER, fg = C_MUTED, sub = C_DIM;
+        if (active) {
+            fill = RGB(13, 29, 47); border = C_ACCENT; fg = C_TEXT; sub = RGB(154, 190, 232);
+        } else if (passed) {
+            fill = RGB(11, 25, 21); border = RGB(30, 66, 45); fg = RGB(198, 226, 205); sub = RGB(120, 160, 138);
+        } else if (failed) {
+            fill = RGB(28, 17, 17); border = RGB(92, 42, 40); fg = RGB(242, 184, 178); sub = RGB(184, 122, 112);
+        }
+        fillRound(dc, r, S(8), fill, border);
+
+        int d0 = S(16);
+        int ix = r.left + S(8);
+        int iy = (r.top + r.bottom) / 2 - d0 / 2;
+        RECT iconR = {ix, iy, ix + d0, iy + d0};
+        COLORREF iconBg = RGB(18, 27, 38), iconBorder = RGB(35, 49, 66), iconFg = C_DIM;
+        if (active) { iconBg = C_ACCENT; iconBorder = C_ACCENT; iconFg = RGB(255, 255, 255); }
+        else if (passed) { iconBg = RGB(19, 52, 32); iconBorder = RGB(40, 96, 58); iconFg = RGB(126, 231, 135); }
+        else if (failed) { iconBg = RGB(54, 24, 22); iconBorder = RGB(112, 46, 42); iconFg = C_AMBER; }
+        fillRound(dc, iconR, d0 / 2, iconBg, iconBorder);
+
+        if (passed) {
+            HPEN cp = CreatePen(PS_SOLID, std::max(1, S(2)), iconFg);
+            HGDIOBJ ocp = SelectObject(dc, cp);
+            MoveToEx(dc, ix + S(4), iy + S(8), nullptr);
+            LineTo(dc, ix + S(7), iy + S(11));
+            LineTo(dc, ix + S(12), iy + S(5));
+            SelectObject(dc, ocp);
+            DeleteObject(cp);
+        } else if (failed) {
+            HPEN fp = CreatePen(PS_SOLID, std::max(1, S(2)), iconFg);
+            HGDIOBJ ofp = SelectObject(dc, fp);
+            MoveToEx(dc, ix + S(5), iy + S(8), nullptr);
+            LineTo(dc, ix + S(11), iy + S(8));
+            SelectObject(dc, ofp);
+            DeleteObject(fp);
+        } else {
+            wchar_t num[8];
+            swprintf_s(num, L"%d", i + 1);
+            drawTextIn(dc, num, iconR, iconFg, g_fontStatLabel, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        wchar_t durText[16];
+        int durSec = (int)(kTestTasks[i].duration + 0.5f);
+        swprintf_s(durText, L"%ds", durSec);
+        RECT durR = {r.right - S(30), r.top, r.right - S(8), r.bottom};
+        drawTextIn(dc, durText, durR, sub, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        RECT nameR = {ix + d0 + S(6), r.top, durR.left - S(2), r.bottom};
+        drawTextIn(dc, kTestTasks[i].name, nameR, fg, g_fontTaskName,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        if (active) {
+            int px0 = ix + d0 + S(6);
+            int px1 = r.right - S(8);
+            int ph = std::max(2, S(2));
+            int py = r.bottom - S(5);
+            if (px1 - px0 > ph * 2) {
+                RECT track = {px0, py, px1, py + ph};
+                fillRound(dc, track, ph / 2, RGB(20, 37, 58), RGB(20, 37, 58));
+                int fw = (int)((double)(px1 - px0) * frac);
+                if (fw >= ph) {
+                    RECT fillr = {px0, py, px0 + fw, py + ph};
+                    fillRound(dc, fillr, ph / 2, C_BLUE, C_BLUE);
+                }
+            }
+        }
+    }
+}
+
 static void paintMain(HDC target, int w, int h) {
     HDC dc = CreateCompatibleDC(target);
     HBITMAP bmp = CreateCompatibleBitmap(target, w, h);
@@ -1346,6 +1691,7 @@ static void paintMain(HDC target, int w, int h) {
         swprintf_s(info, L"等待 D3D11 初始化");
     }
     drawTextIn(dc, info, infoR, C_MUTED, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    paintTaskStrip(dc);
 
     // ----- Right column -----
     paintStatsCard(dc);
@@ -1482,9 +1828,26 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
         drawTextIn(dc, L"请查看右侧运行日志中的 [d3d] 错误信息", t2, C_MUTED, g_fontSmall,
                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     } else {
-        drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        drawTextIn(dc, L"点击右侧「开始测试」运行 GPU 分形压力自测", t2, C_MUTED, g_fontSmall,
-                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        int done = 0, total = 0;
+        double frac = 0.0;
+        taskProgress(done, total, frac);
+        bool anyTouched = false;
+        for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].touched) anyTouched = true;
+        if (g_testCompleted) {
+            wchar_t subText[96];
+            swprintf_s(subText, L"%d 项任务全部通过 · 点击「开始测试」重新运行", kTestTaskCount);
+            drawTextIn(dc, L"测试已完成", t1, C_GREEN, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        } else if (anyTouched && !g_running) {
+            wchar_t subText[96];
+            swprintf_s(subText, L"已完成 %d/%d 项 · 可重新运行或继续查看日志汇总", done, total);
+            drawTextIn(dc, L"测试已中止", t1, C_AMBER, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        } else {
+            drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            drawTextIn(dc, L"点击「开始测试」依次运行 6 项 GPU 任务，结束后自动停止", t2, C_MUTED, g_fontSmall,
+                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
     }
 
     // Viewport footer readout.
@@ -1513,8 +1876,11 @@ static void layoutControls(int w, int h) {
 
     g_canvasCard = {M, contentTop, canvasRight, contentBottom};
     int pad = S(10);
+    int taskStripH = S(108);
+    g_taskStripRect = {g_canvasCard.left + S(12), g_canvasCard.bottom - taskStripH,
+                       g_canvasCard.right - S(12), g_canvasCard.bottom - S(10)};
     g_renderRect = {g_canvasCard.left + pad, g_canvasCard.top + S(44),
-                    g_canvasCard.right - pad, g_canvasCard.bottom - pad};
+                    g_canvasCard.right - pad, g_taskStripRect.top - S(6)};
     if (g_render) {
         MoveWindow(g_render, g_renderRect.left, g_renderRect.top,
                    std::max(1, (int)(g_renderRect.right - g_renderRect.left)),
@@ -1898,8 +2264,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v1.6",
-                             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v2.0",
+                             WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
                              winW, winH, nullptr, nullptr, hInstance, nullptr);
@@ -1919,12 +2285,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         FreeLibrary(dwm);
     }
 
-    g_render = CreateWindowExW(0, kRenderClass, L"", WS_CHILD | WS_VISIBLE,
+    g_render = CreateWindowExW(0, kRenderClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                0, 0, 10, 10, g_main, nullptr, g_inst, nullptr);
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v1.6 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v2.0 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";
@@ -1992,6 +2358,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
     if (g_fontHero) DeleteObject(g_fontHero);
     if (g_fontMetric) DeleteObject(g_fontMetric);
+    if (g_fontTaskName) DeleteObject(g_fontTaskName);
     if (g_gdiplusToken) { Gdiplus::GdiplusShutdown(g_gdiplusToken); g_gdiplusToken = 0; }
     return 0;
 }

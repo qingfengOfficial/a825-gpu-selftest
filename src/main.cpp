@@ -45,29 +45,34 @@
 static const wchar_t* kMainClass = L"A825GpuSelfTestMain";
 static const wchar_t* kRenderClass = L"A825RenderChild";
 
-// ---------------- Theme ----------------
-static const COLORREF C_BG = RGB(9, 13, 19);
-static const COLORREF C_CARD = RGB(15, 22, 31);
-static const COLORREF C_CARD_BORDER = RGB(27, 39, 54);
-static const COLORREF C_TILE = RGB(11, 17, 25);
-static const COLORREF C_TILE_BORDER = RGB(24, 35, 49);
-static const COLORREF C_TEXT = RGB(232, 239, 248);
-static const COLORREF C_MUTED = RGB(136, 152, 173);
-static const COLORREF C_DIM = RGB(124, 141, 166);
-static const COLORREF C_ACCENT = RGB(31, 111, 235);
-static const COLORREF C_ACCENT_HOT = RGB(34, 113, 237);
-static const COLORREF C_ACCENT_PRESS = RGB(22, 88, 196);
-static const COLORREF C_GREEN = RGB(63, 185, 80);
-static const COLORREF C_RED = RGB(248, 81, 73);
-static const COLORREF C_AMBER = RGB(210, 153, 34);
-static const COLORREF C_BLUE = RGB(88, 166, 255);
-static const COLORREF C_LOG_NORMAL = RGB(178, 194, 214);
-static const COLORREF C_LOG_ERROR = RGB(255, 123, 114);
-static const COLORREF C_LOG_STAT = RGB(121, 192, 255);
-static const COLORREF C_LOG_STAGE = RGB(210, 168, 255);
-static const COLORREF C_LOG_OK = RGB(126, 231, 135);
-static const COLORREF C_LOG_WARN = RGB(227, 179, 65);
-static const COLORREF C_HAIRLINE = RGB(23, 34, 48);
+// ---------------- Theme (v4.7 "Test Bench": graphite + signal orange) ----------------
+// Committed palette: green-black graphite surfaces, one signal-orange action accent, and
+// semantic live/pass/fail/warn colours only where state is carried. Elevation is declared
+// with a single hairline border (no shadow stacks); cards use 14px, controls 12px, chips 7px.
+static const COLORREF C_BG = RGB(10, 14, 12);
+static const COLORREF C_CARD = RGB(18, 25, 21);
+static const COLORREF C_CARD_BORDER = RGB(40, 53, 45);
+static const COLORREF C_TILE = RGB(13, 19, 16);
+static const COLORREF C_TILE_BORDER = RGB(33, 46, 38);
+static const COLORREF C_INSET = RGB(8, 12, 10);
+static const COLORREF C_TEXT = RGB(238, 244, 238);
+static const COLORREF C_MUTED = RGB(156, 172, 160);
+static const COLORREF C_DIM = RGB(122, 140, 128);
+static const COLORREF C_ACCENT = RGB(255, 138, 61);
+static const COLORREF C_ACCENT_HOT = RGB(255, 162, 98);
+static const COLORREF C_ACCENT_PRESS = RGB(224, 108, 38);
+static const COLORREF C_ACCENT_INK = RGB(16, 21, 16);
+static const COLORREF C_GREEN = RGB(94, 214, 143);
+static const COLORREF C_RED = RGB(255, 107, 94);
+static const COLORREF C_AMBER = RGB(241, 184, 75);
+static const COLORREF C_BLUE = RGB(112, 199, 255);
+static const COLORREF C_LOG_NORMAL = RGB(186, 202, 190);
+static const COLORREF C_LOG_ERROR = RGB(255, 131, 119);
+static const COLORREF C_LOG_STAT = RGB(124, 199, 255);
+static const COLORREF C_LOG_STAGE = RGB(214, 182, 246);
+static const COLORREF C_LOG_OK = RGB(126, 224, 165);
+static const COLORREF C_LOG_WARN = RGB(241, 184, 75);
+static const COLORREF C_HAIRLINE = RGB(30, 42, 35);
 
 static ULONG_PTR g_gdiplusToken = 0;
 
@@ -203,6 +208,7 @@ static HFONT g_fontMono = nullptr;
 static HFONT g_fontIdleTitle = nullptr;
 static HFONT g_fontHero = nullptr;
 static HFONT g_fontMetric = nullptr;
+static HFONT g_fontMetricSmall = nullptr;
 static HFONT g_fontTaskName = nullptr;
 
 static HCURSOR g_cursorHand = nullptr;
@@ -1731,7 +1737,7 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.6) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.7) ===");
     logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -2497,19 +2503,21 @@ static void recreateFonts() {
     if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
     if (g_fontHero) DeleteObject(g_fontHero);
     if (g_fontMetric) DeleteObject(g_fontMetric);
+    if (g_fontMetricSmall) DeleteObject(g_fontMetricSmall);
     if (g_fontTaskName) DeleteObject(g_fontTaskName);
-    g_fontTitle = make(S(27), 600, L"Microsoft YaHei UI");
-    g_fontSubtitle = make(S(13), 400, L"Microsoft YaHei UI");
-    g_fontCardTitle = make(S(14), 600, L"Microsoft YaHei UI");
+    g_fontTitle = make(S(24), 600, L"Microsoft YaHei UI");
+    g_fontSubtitle = make(S(12), 400, L"Microsoft YaHei UI");
+    g_fontCardTitle = make(S(13), 600, L"Microsoft YaHei UI");
     g_fontStatLabel = make(S(11), 400, L"Microsoft YaHei UI");
     // Monospace bold values keep digits tabular, so live FPS / ms readings do not jitter.
     g_fontStatValue = make(S(24), 700, L"Consolas");
-    g_fontButton = make(S(14), 600, L"Microsoft YaHei UI");
+    g_fontButton = make(S(13), 600, L"Microsoft YaHei UI");
     g_fontSmall = make(S(12), 400, L"Microsoft YaHei UI");
     g_fontMono = make(S(12), 400, L"Consolas");
-    g_fontIdleTitle = make(S(16), 600, L"Microsoft YaHei UI");
-    g_fontHero = make(S(38), 700, L"Consolas");
-    g_fontMetric = make(S(17), 700, L"Consolas");
+    g_fontIdleTitle = make(S(20), 600, L"Microsoft YaHei UI");
+    g_fontHero = make(S(34), 700, L"Consolas");
+    g_fontMetric = make(S(15), 700, L"Consolas");
+    g_fontMetricSmall = make(S(12), 700, L"Consolas");
     g_fontTaskName = make(S(12), 600, L"Microsoft YaHei UI");
 }
 
@@ -2949,9 +2957,9 @@ static void drawMovingBorder(HDC dc, const RECT& r, int corner) {
             Gdiplus::PointF p0 = roundRectPoint(rr, rad, head - tailLen + tailLen * t0);
             Gdiplus::PointF p1 = roundRectPoint(rr, rad, head - tailLen + tailLen * t1);
             float k = std::pow(t1, 1.7f);
-            int cr = 128 + (int)(112.0f * k);
-            int cg = 196 + (int)(48.0f * k);
-            int cb = 255;
+            int cr = 255;
+            int cg = 194 + (int)(42.0f * k);
+            int cb = 126 + (int)(68.0f * k);
             if (pass == 0) {
                 Gdiplus::Pen glow(Gdiplus::Color((BYTE)std::min(255, (int)(34.0f * k)), cr, cg, cb),
                                   thick * 2.4f);
@@ -2986,10 +2994,10 @@ static void drawButtonRipple(HDC dc, const RECT& r, int id, bool primary, bool d
     if (radius < 1.0f) return;
     float fade = 1.0f - t;
     fade = fade * fade;
-    int peak = primary ? 78 : (danger ? 55 : 52);
+    int peak = primary ? 48 : (danger ? 55 : 46);
     BYTE a = (BYTE)std::max(0, std::min(255, (int)(peak * fade + 0.5f)));
-    COLORREF col = primary ? RGB(255, 255, 255)
-                           : (danger ? RGB(255, 180, 170) : RGB(140, 200, 255));
+    COLORREF col = primary ? C_ACCENT_INK
+                           : (danger ? RGB(255, 180, 170) : RGB(255, 200, 150));
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
@@ -3014,30 +3022,33 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     COLORREF fill, border, fg;
     if (!enabled) {
         if (quiet) {
-            fill = RGB(12, 18, 26);
-            border = RGB(21, 31, 44);
-            fg = RGB(94, 110, 132);
+            fill = C_TILE;
+            border = RGB(26, 36, 30);
+            fg = RGB(86, 102, 91);
         } else {
-            fill = RGB(16, 23, 32);
-            border = RGB(26, 36, 49);
-            fg = RGB(108, 126, 150);
+            fill = RGB(15, 22, 18);
+            border = RGB(28, 38, 32);
+            fg = RGB(98, 114, 103);
         }
     } else if (primary) {
         fill = mixColor(mixColor(C_ACCENT, C_ACCENT_HOT, h), C_ACCENT_PRESS, p);
         border = fill;
-        fg = RGB(255, 255, 255);
+        fg = C_ACCENT_INK;
     } else if (id == BTN_STOP) {
-        fill = mixColor(mixColor(RGB(35, 20, 23), RGB(48, 25, 29), h), RGB(60, 29, 34), p);
-        border = mixColor(g_running ? RGB(122, 48, 52) : RGB(42, 54, 69),
-                          g_running ? RGB(168, 68, 72) : RGB(58, 78, 102), h);
-        fg = g_running ? mixColor(RGB(255, 156, 148), RGB(255, 198, 192), p * 0.6f) : C_TEXT;
+        fill = mixColor(mixColor(g_running ? RGB(35, 19, 18) : C_TILE,
+                                 g_running ? RGB(48, 24, 22) : RGB(23, 32, 26), h),
+                        g_running ? RGB(58, 27, 24) : RGB(28, 39, 32), p);
+        border = mixColor(g_running ? RGB(122, 56, 50) : C_TILE_BORDER,
+                          g_running ? RGB(190, 78, 68) : RGB(72, 92, 80), h);
+        fg = g_running ? mixColor(RGB(255, 166, 158), RGB(255, 206, 200), p * 0.6f)
+                       : mixColor(C_MUTED, C_TEXT, std::max(h, p));
     } else if (quiet) {
-        fill = mixColor(mixColor(RGB(12, 19, 28), RGB(18, 29, 43), h), RGB(11, 18, 27), p);
-        border = mixColor(mixColor(RGB(25, 38, 54), RGB(50, 74, 102), h), RGB(38, 56, 80), p);
-        fg = mixColor(RGB(170, 186, 207), C_TEXT, std::max(h, p));
+        fill = mixColor(mixColor(C_TILE, RGB(21, 31, 25), h), RGB(11, 17, 14), p);
+        border = mixColor(mixColor(C_TILE_BORDER, RGB(76, 100, 84), h), C_CARD_BORDER, p);
+        fg = mixColor(C_MUTED, C_TEXT, std::max(h, p));
     } else {
-        fill = mixColor(mixColor(RGB(16, 24, 34), RGB(24, 36, 50), h), RGB(20, 30, 42), p);
-        border = mixColor(RGB(35, 48, 64), RGB(58, 78, 102), h);
+        fill = mixColor(mixColor(C_TILE, RGB(23, 34, 27), h), RGB(16, 24, 20), p);
+        border = mixColor(C_TILE_BORDER, RGB(86, 108, 94), h);
         fg = C_TEXT;
     }
     // FeelCurve copy-confirmation tints the quiet button and swaps its glyph to a green check.
@@ -3045,9 +3056,9 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
                         ? (animate ? copyConfirmMix(GetTickCount64()) : 1.0f)
                         : 0.0f;
     if (copyMix > 0.0f) {
-        fill = mixColor(fill, RGB(11, 25, 20), copyMix * 0.65f);
-        border = mixColor(border, RGB(46, 112, 70), copyMix * 0.85f);
-        fg = mixColor(fg, RGB(150, 232, 160), copyMix * 0.92f);
+        fill = mixColor(fill, RGB(12, 28, 21), copyMix * 0.65f);
+        border = mixColor(border, RGB(52, 126, 80), copyMix * 0.85f);
+        fg = mixColor(fg, C_GREEN, copyMix * 0.92f);
     }
     int corner = S(kBorderCornerPx);
     fillRound(dc, r, corner, fill, border);
@@ -3123,7 +3134,7 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
         Gdiplus::Graphics g(dc);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        Gdiplus::Pen cp(Gdiplus::Color(255, 126, 231, 135), std::max(2.0f, (float)S(2) * 1.25f));
+        Gdiplus::Pen cp(Gdiplus::Color(255, 94, 214, 143), std::max(2.0f, (float)S(2) * 1.25f));
         cp.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
         cp.SetLineJoin(Gdiplus::LineJoinRound);
         if (target <= l1) {
@@ -3156,10 +3167,10 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     if (enabled && g_showFocus && g_focusButton == id) {
         int haloGrow = S(5);
         RECT halo = {r.left - haloGrow, r.top - haloGrow, r.right + haloGrow, r.bottom + haloGrow};
-        strokeRound(dc, halo, corner + haloGrow, RGB(48, 94, 158), (float)std::max(1, S(1)));
+        strokeRound(dc, halo, corner + haloGrow, RGB(132, 76, 38), (float)std::max(1, S(1)));
         int grow = S(3);
         RECT ring = {r.left - grow, r.top - grow, r.right + grow, r.bottom + grow};
-        strokeRound(dc, ring, corner + grow, RGB(238, 246, 255), (float)std::max(1, S(2)));
+        strokeRound(dc, ring, corner + grow, C_TEXT, (float)std::max(1, S(2)));
     }
     if (primary && id == BTN_START) drawMovingBorder(dc, r, corner);
 }
@@ -3179,7 +3190,7 @@ static COLORREF statusColor() {
 
 static void paintFpsSparkline(HDC dc, const RECT& plot) {
     int baseH = std::max(1, S(1));
-    fillHairline(dc, plot.left, plot.bottom - baseH, plot.right, plot.bottom, RGB(25, 37, 52));
+    fillHairline(dc, plot.left, plot.bottom - baseH, plot.right, plot.bottom, C_HAIRLINE);
     if (plot.bottom - plot.top < S(8)) return;
     if (g_fpsHistCount < 2) {
         RECT hint = {plot.left, plot.top, plot.right, plot.bottom - baseH};
@@ -3190,7 +3201,7 @@ static void paintFpsSparkline(HDC dc, const RECT& plot) {
     // Two faint reference lines give the FPS trace an instrument-grid rhythm without noise.
     for (int k = 1; k <= 2; ++k) {
         int gy = plot.top + (plot.bottom - plot.top) * k / 3;
-        fillHairline(dc, plot.left, gy, plot.right, gy + baseH, RGB(19, 29, 42));
+        fillHairline(dc, plot.left, gy, plot.right, gy + baseH, C_HAIRLINE);
     }
     float maxV = 0.01f;
     for (int i = 0; i < g_fpsHistCount; ++i) maxV = std::max(maxV, g_fpsHist[i]);
@@ -3214,27 +3225,114 @@ static void paintFpsSparkline(HDC dc, const RECT& plot) {
     for (int i = 0; i < g_fpsHistCount; ++i) poly[i + 1] = pts[i];
     poly[g_fpsHistCount + 1] = Gdiplus::PointF(pts[g_fpsHistCount - 1].X, bottom);
     Gdiplus::LinearGradientBrush area(Gdiplus::PointF(0, bottom), Gdiplus::PointF(0, top),
-                                      Gdiplus::Color(10, 88, 166, 255), Gdiplus::Color(66, 88, 166, 255));
+                                      Gdiplus::Color(8, 112, 199, 255), Gdiplus::Color(58, 112, 199, 255));
     g.FillPolygon(&area, poly, g_fpsHistCount + 2);
-    Gdiplus::Pen pen(Gdiplus::Color(255, 121, 192, 255), std::max(1.0f, S(2) * 0.75f));
+    Gdiplus::Pen pen(Gdiplus::Color(255, 112, 199, 255), std::max(1.0f, S(2) * 0.75f));
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     g.DrawLines(&pen, pts, g_fpsHistCount);
     float r = std::max(2.0f, S(3) * 0.75f);
-    Gdiplus::SolidBrush halo(Gdiplus::Color(58, 121, 192, 255));
+    Gdiplus::SolidBrush halo(Gdiplus::Color(52, 112, 199, 255));
     float hr = r * 2.3f;
     g.FillEllipse(&halo, pts[g_fpsHistCount - 1].X - hr, pts[g_fpsHistCount - 1].Y - hr, hr * 2, hr * 2);
-    Gdiplus::SolidBrush dot(Gdiplus::Color(255, 238, 247, 255));
+    Gdiplus::SolidBrush dot(Gdiplus::Color(255, 238, 244, 238));
     g.FillEllipse(&dot, pts[g_fpsHistCount - 1].X - r, pts[g_fpsHistCount - 1].Y - r, r * 2, r * 2);
+}
+
+// v4.7: shared single-row readout geometry for the four live metrics. Both the full
+// boundary paint and the per-second partial refresh use this so labels, separators and
+// values stay pixel-aligned without duplicating layout math.
+struct StatsGeom {
+    RECT label[4];
+    RECT value[4];
+    int sepX[3];
+    int sepTop;
+    int sepBot;
+    int titleTop;
+    int titleBot;
+    bool rich;
+};
+
+static StatsGeom computeStatsGeom() {
+    StatsGeom sg = {};
+    int pad = S(g_denseLayout ? 12 : 14);
+    int left = g_statsCard.left + pad;
+    int right = g_statsCard.right - pad;
+    int cardTop = g_statsCard.top;
+    int cardH = g_statsCard.bottom - cardTop;
+    sg.titleTop = cardTop + S(g_denseLayout ? 4 : 8);
+    sg.titleBot = cardTop + S(g_denseLayout ? 25 : 32);
+    sg.rich = cardH >= S(205);
+    int labelH = S(14);
+    int valueH = S(g_denseLayout ? 38 : 54);
+    int blockH = labelH + valueH + S(2);
+    int areaTop = sg.titleBot + S(g_denseLayout ? 2 : 6);
+    int areaBottom = sg.rich ? (cardTop + S(142)) : (g_statsCard.bottom - S(g_denseLayout ? 5 : 10));
+    if (areaBottom - areaTop < blockH) {
+        areaTop = sg.titleBot;
+        areaBottom = g_statsCard.bottom - S(2);
+    }
+    int blockTop = areaTop + std::max(0, (areaBottom - areaTop - blockH) / 2);
+    int totalW = std::max(1, right - left);
+    int x1 = left + (totalW * 36) / 100;
+    int rest = std::max(1, right - x1);
+    int xs[5] = {left, x1, x1 + rest / 3, x1 + (rest * 2) / 3, right};
+    for (int i = 0; i < 4; ++i) {
+        int cellL = xs[i] + (i == 0 ? 0 : S(8));
+        int cellR = xs[i + 1] - (i == 3 ? 0 : S(4));
+        if (cellR <= cellL) cellR = cellL + 1;
+        sg.label[i] = {cellL, blockTop, cellR, blockTop + labelH};
+        sg.value[i] = {cellL, blockTop + labelH + S(2), cellR, blockTop + blockH};
+    }
+    for (int i = 0; i < 3; ++i) sg.sepX[i] = xs[i + 1];
+    sg.sepTop = blockTop + S(3);
+    sg.sepBot = blockTop + blockH - S(3);
+    return sg;
+}
+
+static int measureTextW(HDC dc, HFONT font, const wchar_t* text) {
+    HGDIOBJ old = SelectObject(dc, font);
+    SIZE sz = {};
+    GetTextExtentPoint32W(dc, text, (int)wcslen(text), &sz);
+    SelectObject(dc, old);
+    return (int)sz.cx;
+}
+
+// v4.7: draw one numeric readout with shrink-to-fit and an optional unit suffix. Long
+// out-of-range readings (e.g. 8-digit frame counts, 5-digit FPS) stay readable instead of
+// being clipped: they first step down to the small mono face, and the unit is dropped when
+// it would collide (the label above still names the quantity).
+static void drawStatValue(HDC dc, int idx, const wchar_t* text, const RECT& vr) {
+    COLORREF valColor = g_running ? C_TEXT : RGB(196, 210, 198);
+    int cellW = std::max(1, (int)(vr.right - vr.left));
+    HFONT font = (idx == 0) ? g_fontHero : g_fontMetric;
+    int vw = measureTextW(dc, font, text);
+    if (idx == 0 && vw > cellW) {
+        int alt = measureTextW(dc, g_fontStatValue, text);
+        if (alt < vw) { font = g_fontStatValue; vw = alt; }
+    } else if (idx > 0 && vw > cellW) {
+        int alt = measureTextW(dc, g_fontMetricSmall, text);
+        if (alt < vw) { font = g_fontMetricSmall; vw = alt; }
+    }
+    drawTextIn(dc, text, vr, valColor, font, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (idx > 0) {
+        const wchar_t* unit = (idx == 3) ? L"帧" : L"ms";
+        int unitW = measureTextW(dc, g_fontStatLabel, unit);
+        int unitX = vr.left + vw + S(4);
+        if (unitX + unitW <= vr.right) {
+            int dy = S(g_denseLayout ? 3 : 4);
+            RECT ur = {unitX, vr.top + dy, vr.right, vr.bottom + dy};
+            drawTextIn(dc, unit, ur, C_DIM, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
 }
 
 static void paintStatsCard(HDC dc) {
     fillRound(dc, g_statsCard, S(14), C_CARD, C_CARD_BORDER);
-    int pad = S(14);
+    StatsGeom sg = computeStatsGeom();
+    int pad = S(g_denseLayout ? 12 : 14);
     int left = g_statsCard.left + pad;
     int right = g_statsCard.right - pad;
-    int titleTop = g_statsCard.top + S(g_denseLayout ? 4 : 8);
-    int titleBot = g_statsCard.top + S(g_denseLayout ? 30 : 33);
-    RECT titleR = {left, titleTop, right, titleBot};
+    RECT titleR = {left, sg.titleTop, right, sg.titleBot};
     drawTextIn(dc, L"实时性能", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Status mark mirrors the real run state (running / passed / failed / aborted / idle).
@@ -3257,11 +3355,10 @@ static void paintStatsCard(HDC dc) {
     HGDIOBJ oldFM = SelectObject(dc, g_fontSmall);
     GetTextExtentPoint32W(dc, mark.c_str(), (int)mark.size(), &ms);
     SelectObject(dc, oldFM);
-    RECT markR = {right - ms.cx, titleTop + S(1), right, titleBot - S(1)};
-    drawTextIn(dc, mark, markR, markColor, g_fontSmall,
-               DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    RECT markR = {right - ms.cx, sg.titleTop, right, sg.titleBot};
+    drawTextIn(dc, mark, markR, markColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     int dotD = S(6);
-    int dotX = right - ms.cx - S(6) - dotD;
+    int dotX = right - ms.cx - S(7) - dotD;
     int dotY = (markR.top + markR.bottom) / 2 - dotD / 2;
     HBRUSH dotBrush = CreateSolidBrush(markColor == C_MUTED ? C_DIM : markColor);
     HGDIOBJ oldDot = SelectObject(dc, dotBrush);
@@ -3276,44 +3373,18 @@ static void paintStatsCard(HDC dc) {
     swprintf_s(b2, L"%.2f", g_statAvgMs);
     swprintf_s(b3, L"%.2f", g_statMaxMs);
     swprintf_s(b4, L"%llu", (unsigned long long)g_statFrames);
+    const wchar_t* labels[4] = {L"FPS", L"平均帧耗时", L"最慢帧", L"渲染帧数"};
+    const wchar_t* vals[4] = {b1, b2, b3, b4};
+    for (int i = 0; i < 4; ++i) {
+        drawTextIn(dc, labels[i], sg.label[i], C_MUTED, g_fontStatLabel,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        drawStatValue(dc, i, vals[i], sg.value[i]);
+    }
+    for (int i = 0; i < 3; ++i) {
+        fillHairline(dc, sg.sepX[i], sg.sepTop, sg.sepX[i] + std::max(1, S(1)), sg.sepBot, C_CARD_BORDER);
+    }
 
-    bool rich = (g_statsCard.bottom - g_statsCard.top) >= S(205);
-    if (rich) {
-        int y = g_statsCard.top + S(40);
-        COLORREF valColor = g_running ? C_TEXT : RGB(190, 202, 218);
-        RECT heroR = {left, y, left + S(226), y + S(46)};
-        drawTextIn(dc, b1, heroR, valColor, g_fontHero, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        SIZE hs = {};
-        HGDIOBJ oldHero = SelectObject(dc, g_fontHero);
-        GetTextExtentPoint32W(dc, b1, (int)wcslen(b1), &hs);
-        SelectObject(dc, oldHero);
-        RECT unitR = {std::min(left + (int)hs.cx + S(8), right - S(42)), y + S(10), right, y + S(38)};
-        drawTextIn(dc, L"FPS", unitR, C_MUTED, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-        int secTop = g_statsCard.top + S(96);
-        int secH = S(42);
-        int colW = (right - left) / 3;
-        struct Mini { const wchar_t* label; std::wstring value; const wchar_t* unit; };
-        Mini mins[3] = {
-            {L"平均帧耗时", b2, L"ms"},
-            {L"最慢帧", b3, L"ms"},
-            {L"渲染帧数", b4, L"帧"}
-        };
-        for (int i = 0; i < 3; ++i) {
-            int colL = left + i * colW + (i == 0 ? 0 : S(10));
-            int colR = left + (i + 1) * colW - (i == 2 ? 0 : S(6));
-            if (i > 0) {
-                int vx = left + i * colW;
-                fillHairline(dc, vx, secTop + S(4), vx + std::max(1, S(1)), secTop + secH - S(4), C_CARD_BORDER);
-            }
-            RECT lr = {colL, secTop, colR, secTop + S(15)};
-            RECT vr = {colL, secTop + S(14), colR, secTop + secH};
-            drawTextIn(dc, mins[i].label, lr, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            drawTextIn(dc, mins[i].unit, lr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-            drawTextIn(dc, mins[i].value, vr, valColor, g_fontMetric,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-
+    if (sg.rich) {
         int sparkTop = g_statsCard.top + S(146);
         RECT slR = {left, sparkTop, right, sparkTop + S(17)};
         drawTextIn(dc, L"帧率走势", slR, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -3327,40 +3398,7 @@ static void paintStatsCard(HDC dc) {
             drawTextIn(dc, L"近 60 秒", slR, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
         RECT plot = {left, sparkTop + S(18), right, g_statsCard.bottom - S(10)};
-        paintFpsSparkline(dc, plot);
-        return;
-    }
-
-    // Compact card (short window): 2x2 hairline grid, no sparkline.
-    int top = g_statsCard.top + S(g_denseLayout ? 32 : 42);
-    int bottom = g_statsCard.bottom - S(g_denseLayout ? 6 : 10);
-    int midX = (left + right) / 2;
-    int midY = top + (bottom - top) / 2;
-    fillHairline(dc, left, midY, right, midY + std::max(1, S(1)), C_CARD_BORDER);
-    fillHairline(dc, midX, top + S(8), midX + std::max(1, S(1)), bottom - S(8), C_CARD_BORDER);
-    struct Stat { const wchar_t* label; std::wstring value; const wchar_t* unit; };
-    Stat stats[4] = {
-        {L"FPS", b1, L"帧/秒"},
-        {L"平均帧耗时", b2, L"ms"},
-        {L"最慢帧", b3, L"ms"},
-        {L"渲染帧数", b4, L"帧"}
-    };
-    for (int i = 0; i < 4; ++i) {
-        bool col = (i % 2) != 0;
-        bool row = (i / 2) != 0;
-        int cellL = col ? midX + S(13) : left;
-        int cellR = col ? right : midX - S(13);
-        int gapMid = S(g_denseLayout ? 4 : 6);
-        int cellT = row ? midY + gapMid : top;
-        int cellB = row ? bottom : midY - gapMid;
-        int cellH = cellB - cellT;
-        int labH = std::min(S(18), std::max(S(12), (cellH * 42) / 100));
-        RECT lr = {cellL, cellT, cellR, cellT + labH};
-        RECT vr = {cellL, cellT + labH - S(1), cellR, cellB};
-        drawTextIn(dc, stats[i].label, lr, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawTextIn(dc, stats[i].value, vr, g_running ? C_TEXT : RGB(190, 202, 218),
-                   g_fontStatValue, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        drawTextIn(dc, stats[i].unit, lr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        if (plot.bottom - plot.top >= S(12)) paintFpsSparkline(dc, plot);
     }
 }
 
@@ -3371,63 +3409,18 @@ static void paintLiveStats() {
     if (!g_main || !g_running) return;
     HDC dc = GetDC(g_main);
     if (!dc) return;
-    int pad = S(14);
-    int left = g_statsCard.left + pad;
-    int right = g_statsCard.right - pad;
     wchar_t b1[32], b2[32], b3[32], b4[32];
     swprintf_s(b1, L"%.1f", g_statFps);
     swprintf_s(b2, L"%.2f", g_statAvgMs);
     swprintf_s(b3, L"%.2f", g_statMaxMs);
     swprintf_s(b4, L"%llu", (unsigned long long)g_statFrames);
     HBRUSH bg = CreateSolidBrush(C_CARD);
-    bool rich = (g_statsCard.bottom - g_statsCard.top) >= S(205);
-    if (rich) {
-        int y = g_statsCard.top + S(40);
-        // Clear the whole hero row so the old number width never leaves stale digits behind.
-        RECT heroBox = {left, y, right, y + S(46)};
-        FillRect(dc, &heroBox, bg);
-        RECT heroR = {left, y, left + S(226), y + S(46)};
-        drawTextIn(dc, b1, heroR, C_TEXT, g_fontHero, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        SIZE hs = {};
-        HGDIOBJ oldHero = SelectObject(dc, g_fontHero);
-        GetTextExtentPoint32W(dc, b1, (int)wcslen(b1), &hs);
-        SelectObject(dc, oldHero);
-        RECT unitR = {std::min(left + (int)hs.cx + S(8), right - S(42)), y + S(10), right, y + S(38)};
-        drawTextIn(dc, L"FPS", unitR, C_MUTED, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-        int secTop = g_statsCard.top + S(96);
-        int secH = S(42);
-        int colW = (right - left) / 3;
-        const wchar_t* vals[3] = {b2, b3, b4};
-        for (int i = 0; i < 3; ++i) {
-            int colL = left + i * colW + (i == 0 ? 0 : S(10));
-            int colR = left + (i + 1) * colW - (i == 2 ? 0 : S(6));
-            RECT vr = {colL, secTop + S(14), colR, secTop + secH};
-            FillRect(dc, &vr, bg);
-            drawTextIn(dc, vals[i], vr, C_TEXT, g_fontMetric,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-    } else {
-        int top = g_statsCard.top + S(g_denseLayout ? 32 : 42);
-        int bottom = g_statsCard.bottom - S(g_denseLayout ? 6 : 10);
-        int midX = (left + right) / 2;
-        int midY = top + (bottom - top) / 2;
-        const wchar_t* vals[4] = {b1, b2, b3, b4};
-        for (int i = 0; i < 4; ++i) {
-            bool col = (i % 2) != 0;
-            bool row = (i / 2) != 0;
-            int cellL = col ? midX + S(13) : left;
-            int cellR = col ? right : midX - S(13);
-            int gapMid = S(g_denseLayout ? 4 : 6);
-            int cellT = row ? midY + gapMid : top;
-            int cellB = row ? bottom : midY - gapMid;
-            int cellH = cellB - cellT;
-            int labH = std::min(S(18), std::max(S(12), (cellH * 42) / 100));
-            RECT vr = {cellL, cellT + labH - S(1), cellR, cellB};
-            FillRect(dc, &vr, bg);
-            drawTextIn(dc, vals[i], vr, C_TEXT, g_fontStatValue,
-                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
+    StatsGeom sg = computeStatsGeom();
+    const wchar_t* vals[4] = {b1, b2, b3, b4};
+    for (int i = 0; i < 4; ++i) {
+        RECT vr = sg.value[i];
+        FillRect(dc, &vr, bg);
+        drawStatValue(dc, i, vals[i], vr);
     }
     DeleteObject(bg);
     ReleaseDC(g_main, dc);
@@ -3446,12 +3439,14 @@ static COLORREF logLineColor(const std::wstring& s) {
 }
 
 static void paintLogCard(HDC dc) {
-    fillRound(dc, g_logCard, S(14), C_CARD, C_CARD_BORDER);
+    // The log is the working console surface: a darker inset than the other cards, so it
+    // reads as output rather than another dashboard widget.
+    fillRound(dc, g_logCard, S(14), C_INSET, C_CARD_BORDER);
     int pad = S(12);
     int lineY = g_logBodyRect.top - S(6);
-    int titleTop = g_logCard.top + (g_denseLayout ? S(4) : S(8));
+    int titleTop = g_logCard.top + (g_denseLayout ? S(5) : S(8));
     int titleBot = std::max(titleTop + S(14), lineY - S(3));
-    RECT titleR = {g_logCard.left + pad, titleTop, g_logCard.left + pad + S(112), titleBot};
+    RECT titleR = {g_logCard.left + pad, titleTop, g_logCard.left + pad + S(96), titleBot};
     drawTextIn(dc, L"运行日志", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT metaR = {titleR.right + S(8), titleTop, g_logCard.right - pad, titleBot};
     bool pausedFollow = !g_allLog.empty() && !g_logFollow;
@@ -3470,13 +3465,46 @@ static void paintLogCard(HDC dc) {
     drawTextIn(dc, logMeta, metaR, logMetaColor, g_fontSmall,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     fillHairline(dc, g_logCard.left + pad, lineY, g_logCard.right - pad, lineY + std::max(1, S(1)),
-                 C_CARD_BORDER);
+                 C_HAIRLINE);
 
     RECT body = g_logBodyRect;
     int viewW = std::max(1, (int)(body.right - body.left));
     int viewH = std::max(1, (int)(body.bottom - body.top));
     int textW = std::max(1, viewW - S(18));
     g_logViewH = viewH;
+
+    // v4.7: Log strings can carry long unbroken paths/hashes. DrawTextW(DT_WORDBREAK) does
+    // not break tokens without spaces on every platform, so overflow lines get a greedy
+    // character wrap measured in the actual log font (display only; clipboard stays raw).
+    auto wrapOverflowLine = [&](const std::wstring& src) -> std::wstring {
+        if (src.empty()) return src;
+        HGDIOBJ old = SelectObject(dc, g_fontMono);
+        RECT mr = {0, 0, textW, 0};
+        DrawTextW(dc, src.c_str(), (int)src.size(), &mr,
+                  DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+        if ((int)mr.right <= textW) {
+            SelectObject(dc, old);
+            return src;
+        }
+        std::wstring out;
+        std::wstring line;
+        for (wchar_t ch : src) {
+            if (ch == L'\n' || ch == L'\r') continue;
+            std::wstring trial = line + ch;
+            SIZE sz = {};
+            GetTextExtentPoint32W(dc, trial.c_str(), (int)trial.size(), &sz);
+            if (!line.empty() && (int)sz.cx > textW) {
+                out += line;
+                out.push_back(L'\n');
+                line.assign(1, ch);
+            } else {
+                line.swap(trial);
+            }
+        }
+        SelectObject(dc, old);
+        out += line;
+        return out;
+    };
 
     // v4.5: 增量日志布局缓存——只测量新追加的行，宽度/字体/DPI 变化或日志裁剪时整体失效。
     if (textW != g_logLayoutTextW || g_fontMono != g_logLayoutFont ||
@@ -3497,11 +3525,13 @@ static void paintLogCard(HDC dc) {
             std::wstring ln = g_allLog.substr(start, end - start);
             if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
             if (!ln.empty()) {
+                COLORREF lc = logLineColor(ln);
+                std::wstring disp = wrapOverflowLine(ln);
                 RECT mr = {0, 0, textW, 0};
-                DrawTextW(dc, ln.c_str(), (int)ln.size(), &mr,
+                DrawTextW(dc, disp.c_str(), (int)disp.size(), &mr,
                           DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
                 int lh = std::max((int)mr.bottom, S(16)) + S(4);
-                CachedLogLine cl = {g_logLayoutContentH, lh, logLineColor(ln), std::move(ln)};
+                CachedLogLine cl = {g_logLayoutContentH, lh, lc, std::move(disp)};
                 g_logLayoutContentH += lh;
                 g_logLayoutLines.push_back(std::move(cl));
             }
@@ -3542,11 +3572,11 @@ static void paintLogCard(HDC dc) {
         int sx = body.right - S(7);
         int sw = std::max(2, S(4));
         RECT track = {sx, body.top, sx + sw, body.bottom};
-        fillRound(dc, track, sw / 2, RGB(18, 27, 38), RGB(18, 27, 38));
+        fillRound(dc, track, sw / 2, C_TILE, C_TILE);
         int thumbH = std::max(S(26), (int)((long long)viewH * viewH / std::max(1, contentH)));
         int thumbY = body.top + (int)((long long)(viewH - thumbH) * g_logScroll / std::max(1, maxScroll));
         RECT thumb = {sx, thumbY, sx + sw, thumbY + thumbH};
-        fillRound(dc, thumb, sw / 2, RGB(62, 80, 104), RGB(62, 80, 104));
+        fillRound(dc, thumb, sw / 2, RGB(74, 92, 80), RGB(74, 92, 80));
     }
 }
 
@@ -3556,7 +3586,9 @@ static void paintTaskStrip(HDC dc) {
     int sh = sr.bottom - sr.top;
     if (sw < S(160) || sh < S(40)) return;
 
-    RECT titleR = {sr.left + S(2), sr.top, sr.left + S(100), sr.top + S(20)};
+    bool dense = g_denseLayout;
+    int titleH = S(dense ? 20 : 23);
+    RECT titleR = {sr.left + S(2), sr.top, sr.left + S(84), sr.top + titleH};
     drawTextIn(dc, L"测试任务", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     int done = 0, total = 0;
@@ -3585,17 +3617,21 @@ static void paintTaskStrip(HDC dc) {
     } else {
         swprintf_s(meta, L"共 %d 项 · 约 %d 秒", kTestTaskCount, totalTaskSeconds());
     }
-    RECT metaR = {titleR.right, sr.top, sr.right - S(2), sr.top + S(20)};
+    RECT metaR = {titleR.right, titleR.top, sr.right - S(2), titleR.bottom};
     drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
+    // 5 x 3 test-slot matrix: number + duration on the top line, task name below.
+    // State is carried by tint, border, index colour and a small check/cross glyph,
+    // never by colour alone. The active slot uses the live (blue) colour, distinct from
+    // the orange primary-action accent.
     const int cols = 5;
     const int rows = (kTestTaskCount + cols - 1) / cols;
-    const int gapX = S(8);
-    const int gapY = S(6);
-    int top = sr.top + S(25);
+    const int gapX = S(6);
+    const int gapY = S(dense ? 4 : 5);
+    int top = sr.top + titleH + S(dense ? 2 : 3);
     int chipW = (sw - gapX * (cols - 1)) / cols;
-    int chipH = std::min(S(31), (int)(sr.bottom - top - gapY * (rows - 1)) / rows);
-    if (chipW < S(80) || chipH < S(18)) return;
+    int chipH = std::min(S(dense ? 30 : 34), (int)(sr.bottom - top - gapY * (rows - 1)) / rows);
+    if (chipW < S(72) || chipH < S(20)) return;
 
     for (int i = 0; i < kTestTaskCount; ++i) {
         int row = i / cols;
@@ -3609,64 +3645,70 @@ static void paintTaskStrip(HDC dc) {
         bool passed = res.touched && res.passed;
         bool failed = res.touched && !res.passed;
 
-        COLORREF fill = C_TILE, border = C_TILE_BORDER, fg = C_MUTED, sub = C_DIM;
+        COLORREF fill = C_TILE, border = C_TILE_BORDER, fg = C_MUTED, sub = C_DIM, indexColor = C_DIM, markColor = C_DIM;
         if (active) {
-            fill = RGB(13, 29, 47); border = C_ACCENT; fg = C_TEXT; sub = RGB(154, 190, 232);
+            fill = mixColor(C_TILE, C_BLUE, 0.13f);
+            border = C_BLUE;
+            fg = C_TEXT;
+            sub = mixColor(C_DIM, C_BLUE, 0.5f);
+            indexColor = C_BLUE;
         } else if (passed) {
-            fill = RGB(11, 25, 21); border = RGB(30, 66, 45); fg = RGB(198, 226, 205); sub = RGB(120, 160, 138);
+            fill = mixColor(C_TILE, C_GREEN, 0.09f);
+            border = mixColor(C_TILE_BORDER, C_GREEN, 0.42f);
+            fg = RGB(204, 230, 211);
+            sub = mixColor(C_DIM, C_GREEN, 0.35f);
+            indexColor = C_GREEN;
+            markColor = C_GREEN;
         } else if (failed) {
-            fill = RGB(28, 17, 17); border = RGB(92, 42, 40); fg = RGB(242, 184, 178); sub = RGB(184, 122, 112);
+            fill = mixColor(C_TILE, C_RED, 0.10f);
+            border = mixColor(C_TILE_BORDER, C_RED, 0.48f);
+            fg = RGB(244, 190, 184);
+            sub = mixColor(C_DIM, C_RED, 0.35f);
+            indexColor = C_RED;
+            markColor = C_RED;
         }
-        fillRound(dc, r, S(8), fill, border);
-        if (active) {
-            int hg = S(2);
-            RECT halo = {r.left - hg, r.top - hg, r.right + hg, r.bottom + hg};
-            strokeRound(dc, halo, S(10), RGB(30, 69, 108), (float)std::max(1, S(1)));
-        }
+        fillRound(dc, r, S(7), fill, border);
 
-        int d0 = S(16);
-        int ix = r.left + S(8);
-        int iy = (r.top + r.bottom) / 2 - d0 / 2;
-        RECT iconR = {ix, iy, ix + d0, iy + d0};
-        COLORREF iconBg = RGB(18, 27, 38), iconBorder = RGB(35, 49, 66), iconFg = C_DIM;
-        if (active) { iconBg = C_ACCENT; iconBorder = C_ACCENT; iconFg = RGB(255, 255, 255); }
-        else if (passed) { iconBg = RGB(19, 52, 32); iconBorder = RGB(40, 96, 58); iconFg = RGB(126, 231, 135); }
-        else if (failed) { iconBg = RGB(54, 24, 22); iconBorder = RGB(112, 46, 42); iconFg = RGB(255, 150, 140); }
-        fillRound(dc, iconR, d0 / 2, iconBg, iconBorder);
-
-        if (passed) {
-            HPEN cp = CreatePen(PS_SOLID, std::max(1, S(2)), iconFg);
-            HGDIOBJ ocp = SelectObject(dc, cp);
-            MoveToEx(dc, ix + S(4), iy + S(8), nullptr);
-            LineTo(dc, ix + S(7), iy + S(11));
-            LineTo(dc, ix + S(12), iy + S(5));
-            SelectObject(dc, ocp);
-            DeleteObject(cp);
-        } else if (failed) {
-            HPEN fp = CreatePen(PS_SOLID, std::max(1, S(2)), iconFg);
-            HGDIOBJ ofp = SelectObject(dc, fp);
-            MoveToEx(dc, ix + S(4), iy + S(4), nullptr);
-            LineTo(dc, ix + S(12), iy + S(12));
-            MoveToEx(dc, ix + S(12), iy + S(4), nullptr);
-            LineTo(dc, ix + S(4), iy + S(12));
-            SelectObject(dc, ofp);
-            DeleteObject(fp);
-        } else {
-            wchar_t num[8];
-            swprintf_s(num, L"%d", i + 1);
-            drawTextIn(dc, num, iconR, iconFg, g_fontStatLabel, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
+        int padX = S(dense ? 6 : 8);
+        int rowTop = r.top + S(2);
+        int rowH = S(12);
+        wchar_t num[8];
+        swprintf_s(num, L"%02d", i + 1);
+        RECT idxR = {r.left + padX, rowTop, r.left + padX + S(28), rowTop + rowH};
+        drawTextIn(dc, num, idxR, indexColor, g_fontMetricSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         wchar_t durText[16];
         int durSec = (int)(kTestTasks[i].duration + 0.5f);
         swprintf_s(durText, L"%ds", durSec);
-        RECT durR = {r.right - S(30), r.top, r.right - S(8), r.bottom};
-        drawTextIn(dc, durText, durR, sub, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        RECT nameR = {ix + d0 + S(6), r.top, durR.left - S(2), r.bottom};
+        int durW = measureTextW(dc, g_fontMetricSmall, durText);
+        RECT durR = {r.right - padX - durW - S(2), rowTop, r.right - padX, rowTop + rowH};
+        drawTextIn(dc, durText, durR, sub, g_fontMetricSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        if (passed || failed) {
+            int gs = S(10);
+            int gx = durR.left - S(7) - gs;
+            int gy = rowTop + (rowH - gs) / 2;
+            if (gx > idxR.right - S(2)) {
+                HPEN gp = CreatePen(PS_SOLID, std::max(1, S(2)), markColor);
+                HGDIOBJ oldP = SelectObject(dc, gp);
+                if (passed) {
+                    MoveToEx(dc, gx + S(1), gy + S(5), nullptr);
+                    LineTo(dc, gx + S(4), gy + S(8));
+                    LineTo(dc, gx + S(9), gy + S(2));
+                } else {
+                    MoveToEx(dc, gx + S(2), gy + S(2), nullptr);
+                    LineTo(dc, gx + S(8), gy + S(8));
+                    MoveToEx(dc, gx + S(8), gy + S(2), nullptr);
+                    LineTo(dc, gx + S(2), gy + S(8));
+                }
+                SelectObject(dc, oldP);
+                DeleteObject(gp);
+            }
+        }
+
+        RECT nameR = {r.left + padX, r.top + S(14), r.right - padX, r.bottom - S(1)};
         drawTextIn(dc, kTestTasks[i].name, nameR, fg, g_fontTaskName,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        // v4.3：主界面在任务边界刷新，运行中不再绘制随帧推进的芯片进度条，
-        // 由高亮芯片与「测量中」文案表达状态。
     }
 }
 
@@ -3704,8 +3746,9 @@ static void paintMain(HDC target, int w, int h) {
 
     bool dense = g_denseLayout;
     int M = dense ? S(12) : S(22);
-    // ----- Header -----
-    // Adapter pill (measured first so the title never collides with it)
+
+    // ----- Header: compact instrument strip -----
+    // Adapter pill (measured first so the title never collides with it).
     std::wstring adapter = g_adapterDesc.empty() ? L"GPU 初始化中…" : g_adapterDesc;
     if (!g_initAttempted) adapter = L"GPU 初始化中…";
     else if (!g_d3dOk && g_driverType == L"-") adapter = L"未检测到 GPU";
@@ -3713,80 +3756,77 @@ static void paintMain(HDC target, int w, int h) {
     HGDIOBJ oldF = SelectObject(dc, g_fontSmall);
     GetTextExtentPoint32W(dc, adapter.c_str(), (int)adapter.size(), &ts);
     SelectObject(dc, oldF);
-    int pillW = std::min(S(340), std::max(S(dense ? 120 : 150), (int)ts.cx + S(dense ? 34 : 42)));
-    int pillH = S(dense ? 30 : 34);
-    int pillTop = dense ? S(8) : S(19);
+    int pillW = std::min(S(330), std::max(S(dense ? 110 : 140), (int)ts.cx + S(dense ? 28 : 34)));
+    int pillH = S(dense ? 24 : 28);
+    int pillTop = dense ? S(12) : S(20);
     RECT pill = {w - M - pillW, pillTop, w - M, pillTop + pillH};
 
-    int logoSize = S(dense ? 32 : 40);
-    int logoTop = dense ? S(6) : S(16);
+    // Brand mark: orange tile with a pulse trace (single signature element, no ornament).
+    int logoSize = S(dense ? 28 : 34);
+    int logoTop = dense ? S(9) : S(16);
     RECT logo = {M, logoTop, M + logoSize, logoTop + logoSize};
-    fillRound(dc, logo, S(dense ? 9 : 11), C_ACCENT, C_ACCENT);
+    fillRound(dc, logo, S(dense ? 8 : 9), C_ACCENT, C_ACCENT);
     {
-        int lcx = (logo.left + logo.right) / 2;
-        int lcy = (logo.top + logo.bottom) / 2;
-        POINT tri[3] = {
-            {lcx - S(5), lcy - S(8)},
-            {lcx - S(5), lcy + S(8)},
-            {lcx + S(8), lcy}
-        };
-        HBRUSH markBrush = CreateSolidBrush(RGB(255, 255, 255));
-        HGDIOBJ oldMarkB = SelectObject(dc, markBrush);
-        HGDIOBJ oldMarkP = SelectObject(dc, GetStockObject(NULL_PEN));
-        Polygon(dc, tri, 3);
-        int nr = S(3);
-        for (int k = 0; k < 3; ++k) {
-            Ellipse(dc, tri[k].x - nr, tri[k].y - nr, tri[k].x + nr, tri[k].y + nr);
-        }
-        SelectObject(dc, oldMarkP);
-        SelectObject(dc, oldMarkB);
-        DeleteObject(markBrush);
-        // tiny status-green node echoes the app icon
-        HBRUSH nodeB = CreateSolidBrush(C_GREEN);
-        HGDIOBJ oldNB = SelectObject(dc, nodeB);
-        HGDIOBJ oldNP = SelectObject(dc, GetStockObject(NULL_PEN));
-        int nd = S(dense ? 4 : 5);
-        int nx = logo.right - S(dense ? 9 : 11), ny = logo.top + S(dense ? 5 : 6);
-        Ellipse(dc, nx, ny, nx + nd, ny + nd);
-        SelectObject(dc, oldNP);
-        SelectObject(dc, oldNB);
-        DeleteObject(nodeB);
+        float lx = (float)logo.left + S(6);
+        float rx = (float)logo.right - S(6);
+        float midY = (float)(logo.top + logo.bottom) / 2.0f;
+        float amp = (float)S(dense ? 4 : 5);
+        Gdiplus::PointF pts[8];
+        pts[0] = Gdiplus::PointF(lx, midY);
+        pts[1] = Gdiplus::PointF(lx + (rx - lx) * 0.24f, midY);
+        pts[2] = Gdiplus::PointF(lx + (rx - lx) * 0.34f, midY - amp);
+        pts[3] = Gdiplus::PointF(lx + (rx - lx) * 0.45f, midY + amp);
+        pts[4] = Gdiplus::PointF(lx + (rx - lx) * 0.55f, midY);
+        pts[5] = Gdiplus::PointF(lx + (rx - lx) * 0.72f, midY);
+        pts[6] = Gdiplus::PointF(lx + (rx - lx) * 0.82f, midY - amp * 0.65f);
+        pts[7] = Gdiplus::PointF(rx, midY);
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(C_ACCENT_INK), GetGValue(C_ACCENT_INK), GetBValue(C_ACCENT_INK)),
+                         std::max(1.5f, S(2) * 0.85f));
+        pen.SetLineJoin(Gdiplus::LineJoinRound);
+        pen.SetStartCap(Gdiplus::LineCapRound);
+        pen.SetEndCap(Gdiplus::LineCapRound);
+        g.DrawLines(&pen, pts, 8);
     }
 
-    int titleLeft = M + logoSize + S(dense ? 10 : 14);
-    int titleRight = std::max(titleLeft + S(120), (int)pill.left - S(12));
-    RECT titleR = {titleLeft, dense ? S(2) : S(10), titleRight, dense ? S(32) : S(40)};
+    int titleLeft = M + logoSize + S(dense ? 10 : 12);
+    int titleRight = std::max(titleLeft + S(100), (int)pill.left - S(12));
+    RECT titleR = {titleLeft, dense ? S(1) : S(10), titleRight, dense ? S(27) : S(38)};
     drawTextIn(dc, L"A825 GPU 渲染自测", titleR, C_TEXT, g_fontTitle,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RECT subR = {titleLeft + S(1), dense ? S(30) : S(40), titleRight, dense ? S(48) : S(61)};
+    RECT subR = {titleLeft + S(1), dense ? S(27) : S(38), titleRight, dense ? S(43) : S(56)};
     drawTextIn(dc, L"Adreno 825 · Windows ARM64 · D3D11 压力自测", subR, C_MUTED, g_fontSubtitle,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    fillRound(dc, pill, pillH / 2, RGB(16, 28, 43), RGB(35, 59, 86));
-    HBRUSH dotB = CreateSolidBrush((g_driverType.find(L"WARP") != std::wstring::npos) ? C_AMBER :
-                                  (g_d3dOk ? C_GREEN : C_DIM));
-    HGDIOBJ oldDot = SelectObject(dc, dotB);
-    HGDIOBJ oldDotPen = SelectObject(dc, GetStockObject(NULL_PEN));
-    int pillDotD = S(dense ? 8 : 10);
-    int pillDotX = pill.left + S(dense ? 11 : 12);
-    int pillDotY = pill.top + (pillH - pillDotD) / 2;
-    Ellipse(dc, pillDotX, pillDotY, pillDotX + pillDotD, pillDotY + pillDotD);
-    SelectObject(dc, oldDotPen);
-    SelectObject(dc, oldDot);
-    DeleteObject(dotB);
-    RECT pillText = {pill.left + S(dense ? 23 : 28), pill.top, pill.right - S(10), pill.bottom};
-    drawTextIn(dc, adapter, pillText, RGB(190, 214, 240), g_fontSmall,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    fillRound(dc, pill, pillH / 2, C_CARD, C_CARD_BORDER);
+    {
+        COLORREF pillCol = (g_driverType.find(L"WARP") != std::wstring::npos) ? C_AMBER : (g_d3dOk ? C_GREEN : C_DIM);
+        int pd = S(dense ? 6 : 7);
+        int pdx = pill.left + S(dense ? 10 : 12);
+        int pdy = pill.top + (pillH - pd) / 2;
+        HBRUSH dotB = CreateSolidBrush(pillCol);
+        HGDIOBJ oldDot = SelectObject(dc, dotB);
+        HGDIOBJ oldDotPen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, pdx, pdy, pdx + pd, pdy + pd);
+        SelectObject(dc, oldDotPen);
+        SelectObject(dc, oldDot);
+        DeleteObject(dotB);
+        RECT pillText = {pdx + pd + S(dense ? 6 : 8), pill.top, pill.right - S(dense ? 8 : 10), pill.bottom};
+        drawTextIn(dc, adapter, pillText, RGB(186, 202, 190), g_fontSmall,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
 
-    int divY = dense ? S(54) : S(80);
+    int divY = dense ? S(48) : S(74);
     fillHairline(dc, M, divY, w - M, divY + std::max(1, S(1)), C_HAIRLINE);
 
     // ----- Canvas card -----
     fillRound(dc, g_canvasCard, S(14), C_CARD, C_CARD_BORDER);
     int capLeft = g_canvasCard.left + S(dense ? 12 : 16);
     int capTop = g_canvasCard.top + S(dense ? 4 : 8);
-    int capBottom = g_canvasCard.top + S(dense ? 34 : 38);
-    RECT capR = {capLeft, capTop, capLeft + S(112), capBottom};
+    int capBottom = g_canvasCard.top + S(dense ? 32 : 38);
+    RECT capR = {capLeft, capTop, capLeft + S(100), capBottom};
     drawTextIn(dc, L"实时渲染预览", capR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT infoR = {capR.right + S(8), capTop, g_canvasCard.right - S(dense ? 12 : 16), capBottom};
     wchar_t info[160];
@@ -3864,19 +3904,19 @@ static void paintMain(HDC target, int w, int h) {
 
     {
         COLORREF sc = statusColor();
-        fillRound(dc, g_statusRect, S(10), mixColor(C_CARD, sc, 0.10f), mixColor(C_CARD_BORDER, sc, 0.32f));
+        fillRound(dc, g_statusRect, S(8), C_TILE, mixColor(C_TILE_BORDER, sc, 0.25f));
         // v4.4：状态条底部 15 段任务进度轨（FeelCurve progress-steps 静态分段表达），
         // 每项完成/失败/中止/运行中颜色与任务芯片一致，只在任务边界随主界面同步刷新。
         int railH = S(dense ? 2 : 3);
-        int railTop = g_statusRect.bottom - S(dense ? 5 : 7);
-        int innerBottom = railTop - S(dense ? 1 : 2);
+        int railTop = g_statusRect.bottom - S(dense ? 5 : 6);
+        int innerBottom = railTop - S(1);
         int cy = (g_statusRect.top + innerBottom) / 2;
-        int cx = g_statusRect.left + S(16);
+        int cx = g_statusRect.left + S(15);
         {
-            HPEN haloPen = CreatePen(PS_SOLID, 1, mixColor(C_CARD, sc, 0.42f));
+            HPEN haloPen = CreatePen(PS_SOLID, std::max(1, S(1)), mixColor(C_TILE, sc, 0.45f));
             HGDIOBJ oldHP = SelectObject(dc, haloPen);
             HGDIOBJ oldHB = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            Ellipse(dc, cx - S(8), cy - S(8), cx + S(8), cy + S(8));
+            Ellipse(dc, cx - S(7), cy - S(7), cx + S(7), cy + S(7));
             SelectObject(dc, oldHB);
             SelectObject(dc, oldHP);
             DeleteObject(haloPen);
@@ -3885,24 +3925,24 @@ static void paintMain(HDC target, int w, int h) {
             HBRUSH db = CreateSolidBrush(sc);
             HGDIOBJ od = SelectObject(dc, db);
             HGDIOBJ odp = SelectObject(dc, GetStockObject(NULL_PEN));
-            Ellipse(dc, cx - S(4), cy - S(4), cx + S(4), cy + S(4));
+            Ellipse(dc, cx - S(3), cy - S(3), cx + S(3), cy + S(3));
             SelectObject(dc, odp);
             SelectObject(dc, od);
             DeleteObject(db);
         }
-        RECT hintR = {g_statusRect.right - S(78), g_statusRect.top,
-                      g_statusRect.right - S(12), innerBottom};
+        RECT hintR = {g_statusRect.right - S(74), g_statusRect.top,
+                      g_statusRect.right - S(10), innerBottom};
         drawTextIn(dc, L"空格 启停", hintR, C_DIM, g_fontSmall,
                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        RECT sr = {g_statusRect.left + S(30), g_statusRect.top, hintR.left - S(6), innerBottom};
+        RECT sr = {cx + S(14), g_statusRect.top, hintR.left - S(6), innerBottom};
         drawTextIn(dc, g_statusText, sr, C_TEXT, g_fontSmall,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        int railLeft = g_statusRect.left + S(12);
-        int railRight = g_statusRect.right - S(12);
+        int railLeft = g_statusRect.left + S(6);
+        int railRight = g_statusRect.right - S(6);
         int railGap = S(2);
         int segW = (railRight - railLeft - railGap * (kTestTaskCount - 1)) / kTestTaskCount;
         if (segW >= 1 && railRight > railLeft) {
-            HBRUSH bPending = CreateSolidBrush(RGB(34, 48, 66));
+            HBRUSH bPending = CreateSolidBrush(RGB(37, 52, 43));
             HBRUSH bActive = CreateSolidBrush(C_BLUE);
             HBRUSH bPass = CreateSolidBrush(C_GREEN);
             HBRUSH bFail = CreateSolidBrush(C_RED);
@@ -3962,8 +4002,8 @@ static void paintMain(HDC target, int w, int h) {
                 int tx = (w - tw) / 2 + (int)(slide + (slide >= 0.0f ? 0.5f : -0.5f));
                 int ty = h - S(28) - th;
                 RECT tr = {tx, ty, tx + tw, ty + th};
-                fillRoundAlpha(dc, tr, S(16), RGB(27, 41, 59), (int)(238 * alpha),
-                               RGB(64, 94, 132), (int)(230 * alpha));
+                fillRoundAlpha(dc, tr, S(16), RGB(26, 36, 30), (int)(238 * alpha),
+                               RGB(255, 138, 61), (int)(150 * alpha));
                 drawTextIn(dc, g_toastText, tr, mixColor(C_CARD, C_TEXT, alpha), g_fontSmall,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
@@ -4003,7 +4043,7 @@ static void paintMainWindowNow() {
 }
 
 static void paintRenderIdle(HDC dc, const RECT& rc) {
-    HBRUSH bg = CreateSolidBrush(RGB(8, 12, 18));
+    HBRUSH bg = CreateSolidBrush(C_INSET);
     FillRect(dc, &rc, bg);
     DeleteObject(bg);
 
@@ -4011,24 +4051,26 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
     int h = rc.bottom - rc.top;
 
     // Measuring-grid backdrop: this viewport is the benchmark surface itself.
-    HPEN gridPen = CreatePen(PS_SOLID, 1, RGB(14, 22, 32));
-    HGDIOBJ oldP = SelectObject(dc, gridPen);
-    for (int x = rc.left + S(32); x < rc.right; x += S(32)) {
-        MoveToEx(dc, x, rc.top, nullptr);
-        LineTo(dc, x, rc.bottom);
+    if (w > S(120) && h > S(120)) {
+        HPEN gridPen = CreatePen(PS_SOLID, 1, RGB(14, 21, 17));
+        HGDIOBJ oldP = SelectObject(dc, gridPen);
+        for (int x = rc.left + S(36); x < rc.right; x += S(36)) {
+            MoveToEx(dc, x, rc.top, nullptr);
+            LineTo(dc, x, rc.bottom);
+        }
+        for (int y = rc.top + S(36); y < rc.bottom; y += S(36)) {
+            MoveToEx(dc, rc.left, y, nullptr);
+            LineTo(dc, rc.right, y);
+        }
+        SelectObject(dc, oldP);
+        DeleteObject(gridPen);
     }
-    for (int y = rc.top + S(32); y < rc.bottom; y += S(32)) {
-        MoveToEx(dc, rc.left, y, nullptr);
-        LineTo(dc, rc.right, y);
-    }
-    SelectObject(dc, oldP);
-    DeleteObject(gridPen);
 
     // Instrument-style corner brackets.
     {
-        HPEN brPen = CreatePen(PS_SOLID, std::max(1, S(2)), RGB(40, 66, 94));
+        HPEN brPen = CreatePen(PS_SOLID, std::max(1, S(1)), RGB(52, 70, 59));
         HGDIOBJ oldBP = SelectObject(dc, brPen);
-        int in = S(16), arm = S(18);
+        int in = S(14), arm = S(18);
         int l = rc.left + in, t = rc.top + in, r = rc.right - in, b = rc.bottom - in;
         MoveToEx(dc, l, t + arm, nullptr); LineTo(dc, l, t); LineTo(dc, l + arm, t);
         MoveToEx(dc, r - arm, t, nullptr); LineTo(dc, r, t); LineTo(dc, r, t + arm);
@@ -4049,69 +4091,57 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
     bool testAborted = g_d3dOk && !g_running && !g_testCompleted && (g_testAborted || (anyTouched && done < total));
 
     COLORREF stateAc = (failedInit || testFailed) ? C_RED : testPassed ? C_GREEN : testAborted ? C_AMBER : C_BLUE;
+    const wchar_t* stageTag = failedInit ? L"渲染舞台 · 初始化失败"
+                              : testPassed ? L"渲染舞台 · 已完成"
+                              : testFailed ? L"渲染舞台 · 未通过"
+                              : testAborted ? L"渲染舞台 · 已中止"
+                              : L"渲染舞台 · 待机";
+    RECT tagR = {rc.left + S(22), rc.top + S(12), rc.left + S(250), rc.top + S(30)};
+    drawTextIn(dc, stageTag, tagR, C_DIM, g_fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
     int cx = rc.left + w / 2;
     int cy = rc.top + h / 2;
-    int ringD = S(72);
-    int blockH = ringD + S(16) + S(24) + S(8) + S(18);
-    int startY = cy - blockH / 2;
-    RECT ring = {cx - ringD / 2, startY, cx + ringD / 2, startY + ringD};
-    RECT outer = {ring.left - S(8), ring.top - S(8), ring.right + S(8), ring.bottom + S(8)};
-    strokeRound(dc, outer, ringD / 2 + S(8), mixColor(RGB(10, 16, 24), stateAc, 0.38f), (float)std::max(1, S(1)));
-    if (failedInit || testFailed) {
-        fillRound(dc, ring, ringD / 2, RGB(35, 16, 19), RGB(122, 48, 52));
-        RECT bar = {cx - S(3), startY + S(17), cx + S(3), startY + S(40)};
-        fillRound(dc, bar, S(3), C_RED, C_RED);
-        HBRUSH db = CreateSolidBrush(C_RED);
-        HGDIOBJ od = SelectObject(dc, db);
-        HGDIOBJ odp = SelectObject(dc, GetStockObject(NULL_PEN));
-        Ellipse(dc, cx - S(4), startY + S(45), cx + S(4), startY + S(53));
-        SelectObject(dc, odp);
-        SelectObject(dc, od);
-        DeleteObject(db);
-    } else if (testPassed) {
-        fillRound(dc, ring, ringD / 2, RGB(12, 30, 22), RGB(42, 104, 64));
-        Gdiplus::Graphics ig(dc);
-        ig.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        ig.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        Gdiplus::Pen ck(Gdiplus::Color(255, 126, 231, 135), std::max(2.0f, (float)S(4)));
-        ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
-        ck.SetLineJoin(Gdiplus::LineJoinRound);
-        Gdiplus::PointF pts[3] = {
-            Gdiplus::PointF((float)(cx - S(14)), (float)(startY + ringD / 2)),
-            Gdiplus::PointF((float)(cx - S(4)), (float)(startY + ringD / 2 + S(10))),
-            Gdiplus::PointF((float)(cx + S(16)), (float)(startY + ringD / 2 - S(12)))
+    bool showPulse = h > S(140);
+    int pulseH = S(44);
+    int pulseW = std::min(S(240), std::max(S(120), w - S(80)));
+    int startY = cy - (showPulse ? S(58) : S(22));
+    if (showPulse) {
+        int left = cx - pulseW / 2;
+        int baseY = startY + pulseH / 2;
+        // State waveform: an instrument trace that changes shape with the run result.
+        Gdiplus::PointF pts[24];
+        int n = 0;
+        auto push = [&](float xf, float yf) {
+            if (n < 24) pts[n++] = Gdiplus::PointF((float)left + pulseW * xf, (float)baseY - pulseH * 0.36f * yf);
         };
-        ig.DrawLines(&ck, pts, 3);
-    } else if (testAborted) {
-        fillRound(dc, ring, ringD / 2, RGB(34, 27, 15), RGB(112, 82, 34));
-        RECT b1 = {cx - S(9), startY + S(22), cx - S(3), startY + S(50)};
-        RECT b2 = {cx + S(3), startY + S(22), cx + S(9), startY + S(50)};
-        fillRound(dc, b1, S(3), C_AMBER, C_AMBER);
-        fillRound(dc, b2, S(3), C_AMBER, C_AMBER);
-    } else {
-        fillRound(dc, ring, ringD / 2, RGB(12, 23, 37), RGB(46, 80, 112));
-        int tcx = cx + S(2);
-        int tcy = startY + ringD / 2;
-        POINT tri[3] = {
-            {tcx - S(7), tcy - S(10)},
-            {tcx - S(7), tcy + S(10)},
-            {tcx + S(10), tcy}
-        };
-        HBRUSH tb = CreateSolidBrush(RGB(238, 246, 255));
-        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
-        HGDIOBJ ob = SelectObject(dc, tb);
-        Polygon(dc, tri, 3);
-        int nr = S(3);
-        for (int k = 0; k < 3; ++k) {
-            Ellipse(dc, tri[k].x - nr, tri[k].y - nr, tri[k].x + nr, tri[k].y + nr);
+        if (testPassed) {
+            push(0,0); push(.17f,0); push(.22f,1); push(.27f,-.7f); push(.32f,0);
+            push(.45f,0); push(.50f,1); push(.55f,-.7f); push(.60f,0);
+            push(.73f,0); push(.78f,1); push(.83f,-.7f); push(.88f,0); push(1,0);
+        } else if (testFailed || failedInit) {
+            push(0,0); push(.30f,0); push(.35f,1); push(.40f,-1); push(.45f,.35f); push(.50f,0); push(1,0);
+        } else if (testAborted) {
+            push(0,0); push(.16f,0); push(.21f,1); push(.26f,-.7f); push(.31f,0);
+            push(.44f,0); push(.49f,.8f); push(.54f,-.4f); push(.59f,0); push(1,0);
+        } else {
+            push(0,0); push(.28f,0); push(.33f,1); push(.38f,-.6f); push(.43f,0);
+            push(.64f,0); push(.69f,.9f); push(.74f,-.5f); push(.79f,0); push(1,0);
         }
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(tb);
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::Pen basePen(Gdiplus::Color(255, 34, 48, 39), std::max(1.0f, (float)S(1)));
+        g.DrawLine(&basePen, left, baseY, left + pulseW, baseY);
+        Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(stateAc), GetGValue(stateAc), GetBValue(stateAc)),
+                         std::max(1.5f, S(2) * 0.9f));
+        pen.SetLineJoin(Gdiplus::LineJoinRound);
+        pen.SetStartCap(Gdiplus::LineCapRound);
+        pen.SetEndCap(Gdiplus::LineCapRound);
+        if (n >= 2) g.DrawLines(&pen, pts, n);
     }
 
-    RECT t1 = {rc.left, startY + ringD + S(16), rc.right, startY + ringD + S(40)};
-    RECT t2 = {rc.left, startY + ringD + S(48), rc.right, startY + ringD + S(66)};
+    RECT t1 = {rc.left + S(24), startY + (showPulse ? S(52) : 0), rc.right - S(24), startY + (showPulse ? S(80) : S(28))};
+    RECT t2 = {rc.left + S(24), t1.bottom + S(6), rc.right - S(24), t1.bottom + S(26)};
     if (failedInit) {
         drawTextIn(dc, L"D3D11 初始化失败", t1, C_RED, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         drawTextIn(dc, L"请查看右侧运行日志中的 [d3d] 错误信息", t2, C_MUTED, g_fontSmall,
@@ -4139,15 +4169,15 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
-    // Viewport footer readout.
+    // Viewport footer readout (measured so the two sides never collide on narrow windows).
     if (h > S(220)) {
-        RECT footL = {rc.left + S(18), rc.bottom - S(30), rc.left + S(330), rc.bottom - S(12)};
+        RECT footR = {rc.right - S(240), rc.bottom - S(28), rc.right - S(18), rc.bottom - S(10)};
+        drawTextIn(dc, L"D3D11 · BGRA8 · PRESENT(0,0)", footR, C_DIM, g_fontMono,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        RECT footL = {rc.left + S(18), rc.bottom - S(28), footR.left - S(10), rc.bottom - S(10)};
         wchar_t leftText[160];
         swprintf_s(leftText, L"驱动体检 + 压力测试 %d 项 · 约 %d 秒 · 渲染上限 %ux%u", kTestTaskCount, totalTaskSeconds(), kMaxRenderW, kMaxRenderH);
-        drawTextIn(dc, leftText, footL, C_DIM, g_fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT footR = {rc.right - S(240), rc.bottom - S(30), rc.right - S(18), rc.bottom - S(12)};
-        drawTextIn(dc, L"D3D11 · BGRA8 · PRESENT(0,0)", footR, C_DIM, g_fontMono,
-                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, leftText, footL, C_DIM, g_fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 }
 
@@ -4155,7 +4185,7 @@ static void layoutControls(int w, int h) {
     bool dense = h < S(620);
     g_denseLayout = dense;
     int M = dense ? S(12) : S(22);
-    int contentTop = dense ? S(60) : (S(16) + S(64) + S(12));
+    int contentTop = dense ? S(52) : S(84);
     int contentBottom = std::max(contentTop + S(160), h - M);
     int sideGap = dense ? S(10) : S(16);
 
@@ -4168,7 +4198,7 @@ static void layoutControls(int w, int h) {
 
     g_canvasCard = {M, contentTop, canvasRight, contentBottom};
     int pad = dense ? S(8) : S(10);
-    int taskStripH = dense ? S(124) : S(138);
+    int taskStripH = dense ? S(126) : S(146);
     int stripPadX = dense ? S(8) : S(12);
     int stripPadB = dense ? S(6) : S(10);
     g_taskStripRect = {g_canvasCard.left + stripPadX, g_canvasCard.bottom - taskStripH,
@@ -4187,16 +4217,18 @@ static void layoutControls(int w, int h) {
     int gapBtns = S(dense ? 5 : 9);
     int gapSmall = S(dense ? 5 : 9);
     int gapStatus = S(dense ? 6 : 10);
-    int btnH = S(dense ? 38 : 46);
-    int smallH = S(dense ? 28 : 36);
+    int btnH = S(dense ? 40 : 46);
+    int smallH = S(dense ? 30 : 36);
     int statusH = S(dense ? 28 : 34);
     int stagger = gapV + btnH + gapBtns + smallH + gapSmall + statusH + gapStatus;
     int statsH;
     if (dense) {
-        // Reserve at least 70 logical px for the log card, then use whatever remains up to 124 px.
+        // v4.7: reserve at least 70 logical px for the log card, then fit the 4-column
+        // readout into the remaining space (100..112 logical px).
         int maxStats = contentH - stagger - S(70);
-        statsH = std::min(S(124), std::max(S(116), maxStats));
+        statsH = std::min(S(112), std::max(S(100), maxStats));
     } else {
+        // 205+ logical px lets the stats card embed the FPS sparkline under the readout.
         statsH = (contentH < S(560)) ? S(176) : S(224);
     }
     g_statsCard = {sidebarLeft, y, w - M, y + statsH};
@@ -4217,7 +4249,7 @@ static void layoutControls(int w, int h) {
 
     g_logCard = {sidebarLeft, y, w - M, contentBottom};
     int lpad = S(12);
-    int logHead = dense ? S(33) : S(45);
+    int logHead = dense ? S(32) : S(44);
     int logPadB = dense ? S(7) : S(10);
     g_logBodyRect = {sidebarLeft + lpad, y + logHead, w - M - lpad, contentBottom - logPadB};
     if (g_logBodyRect.bottom <= g_logBodyRect.top) g_logBodyRect.bottom = g_logBodyRect.top + 1;
@@ -4679,7 +4711,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.6",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.7",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4705,7 +4737,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.6 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.7 (Windows ARM64 / D3D11)");
+    logLine(L"[ui] v4.7 界面重设计：石墨+信号橙仪器工作台 · 5×3 测试槽位 · 单行 4 列性能读数 · 脉冲波形待机视图");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {
@@ -4785,6 +4818,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (g_fontIdleTitle) DeleteObject(g_fontIdleTitle);
     if (g_fontHero) DeleteObject(g_fontHero);
     if (g_fontMetric) DeleteObject(g_fontMetric);
+    if (g_fontMetricSmall) DeleteObject(g_fontMetricSmall);
     if (g_fontTaskName) DeleteObject(g_fontTaskName);
     if (g_gdiplusToken) { Gdiplus::GdiplusShutdown(g_gdiplusToken); g_gdiplusToken = 0; }
     return 0;

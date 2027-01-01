@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.6 (live stats partial refresh + UI paint fast path + log layout cache + FeelCurve motion port + adaptive motion fallback + 6 ported scenes + dense layout + repaint isolation)."""
+"""Static acceptance checks for A825GpuSelfTest v4.7 (Test Bench UI redesign: graphite + signal orange palette, 5x3 test slots, single-row 4-column live stats with shrink-to-fit, pulse-wave idle viewport, long-token log wrap; plus v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.6" in main, "main.cpp missing v4.6 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.6)" in main, "main.cpp missing v4.6 start log")
+check("A825 GPU 渲染自测 v4.7" in main, "main.cpp missing v4.7 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.7)" in main, "main.cpp missing v4.7 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.6.0.0"' in rc and '"ProductVersion", "4.6.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.6.0.0")
-check("FILEVERSION 4,6,0,0" in rc and "PRODUCTVERSION 4,6,0,0" in rc, "app.rc fixed FILEVERSION is not 4,6,0,0")
+check('"FileVersion", "4.7.0.0"' in rc and '"ProductVersion", "4.7.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.7.0.0")
+check("FILEVERSION 4,7,0,0" in rc and "PRODUCTVERSION 4,7,0,0" in rc, "app.rc fixed FILEVERSION is not 4,7,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -67,14 +67,16 @@ check("InvalidateRect(g_main, nullptr, FALSE);" not in _bt, "beginTask still tri
 for token, msg in [
     ("g_denseLayout", "main.cpp missing dense layout flag"),
     ("bool dense = h < S(620);", "main.cpp missing short-window dense threshold"),
-    ("int contentTop = dense ? S(60) :", "main.cpp dense header height missing"),
+    ("int contentTop = dense ? S(52) :", "main.cpp dense header height missing"),
     ("int maxStats = contentH - stagger - S(70);", "main.cpp missing guaranteed log card reserve"),
-    ("int logHead = dense ? S(33) : S(45);", "main.cpp missing dense log header"),
+    ("int logHead = dense ? S(32) : S(44);", "main.cpp missing dense log header"),
     ("g_testAborted", "main.cpp missing explicit abort flag"),
     ("L\"未通过 · 通过 %d / %d\"", "main.cpp missing failed task-strip meta text"),
     ("mark = L\"未通过\"; markColor = C_RED;", "main.cpp missing failed stats mark"),
-    ("MoveToEx(dc, ix + S(4), iy + S(4), nullptr);", "main.cpp missing failed chip cross icon"),
-    ("iconFg = RGB(255, 150, 140);", "main.cpp missing red failed chip icon color"),
+    ("bool passed = res.touched && res.passed;", "main.cpp missing per-slot pass state"),
+    ("MoveToEx(dc, gx + S(1), gy + S(5), nullptr);", "main.cpp missing passed slot check icon"),
+    ("MoveToEx(dc, gx + S(2), gy + S(2), nullptr);", "main.cpp missing failed slot cross icon"),
+    ("markColor = C_RED;", "main.cpp missing red failed slot color"),
 ]:
     check(token in main, msg)
 
@@ -157,16 +159,77 @@ for token, msg in [
     ("paintLiveStats();", "v4.6 renderFrame does not call paintLiveStats on stat update"),
     ("HDC dc = GetDC(g_main);", "v4.6 paintLiveStats does not draw directly into the window DC"),
     ("FillRect(dc, &vr, bg);", "v4.6 paintLiveStats does not clear value rects before redraw"),
-    ("FillRect(dc, &heroBox, bg);", "v4.6 paintLiveStats does not clear rich hero rect before redraw"),
+    ("drawStatValue(dc, i, vals[i], vr);", "v4.6 paintLiveStats does not redraw stats values through shared helper"),
     ("L\"实时更新\"", "v4.6 running stats mark text missing"),
 ]:
     check(token in main, msg)
 _live = main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor(const std::wstring& s)")]
+check("StatsGeom sg = computeStatsGeom();" in _live, "v4.7 paintLiveStats does not share stats card geometry")
 check("InvalidateRect" not in _live, "v4.6 paintLiveStats must not call InvalidateRect")
 check("paintMain" not in _live, "v4.6 paintLiveStats must not call full-window paint")
 check("GetDC(g_main)" in _live and "ReleaseDC(g_main, dc)" in _live, "v4.6 paintLiveStats must pair GetDC/ReleaseDC")
 _rf_live = main[main.index("static void renderFrame() {"):main.index("// ---------------- UI painting ----------------")]
 check(_rf_live.index("paintLiveStats();") > _rf_live.index("g_statFps = fps;"), "v4.6 paintLiveStats called before live stats are updated")
+
+# v4.7: Test Bench UI redesign (graphite + signal orange) with extreme-data hardening.
+for token, msg in [
+    ("C_INSET = RGB(8, 12, 10)", "v4.7 missing inset surface color"),
+    ("C_ACCENT_INK = RGB(16, 21, 16)", "v4.7 missing primary button ink color"),
+    ("C_BLUE = RGB(112, 199, 255)", "v4.7 missing live blue accent"),
+    ("C_ACCENT = RGB(255, 138, 61)", "v4.7 missing signal orange accent"),
+    ("C_HAIRLINE = RGB(30, 42, 35)", "v4.7 missing hairline color"),
+    ("g_fontMetricSmall", "v4.7 missing small metric font for overflow fallback"),
+    ("struct StatsGeom", "v4.7 missing shared stats geometry struct"),
+    ("static StatsGeom computeStatsGeom()", "v4.7 missing computeStatsGeom helper"),
+    ("int x1 = left + (totalW * 36) / 100;", "v4.7 stats FPS column not 36%"),
+    ("sg.rich = cardH >= S(205);", "v4.7 stats sparkline height rule missing"),
+    ("font = g_fontStatValue;", "v4.7 FPS shrink fallback missing"),
+    ("font = g_fontMetricSmall;", "v4.7 metric shrink fallback missing"),
+    ("if (unitX + unitW <= vr.right) {", "v4.7 unit-drop guard missing"),
+    ("static void drawStatValue(", "v4.7 drawStatValue helper missing"),
+    ("static int measureTextW(", "v4.7 text measure helper missing"),
+    ("int divY = dense ? S(48) : S(74);", "v4.7 compact header divider missing"),
+    ("int divY", "v4.7 header divider missing"),
+    ("g.DrawLines(&pen, pts, 8);", "v4.7 header pulse logo missing"),
+    ("wchar_t num[8];", "v4.7 slot index label missing"),
+    ("swprintf_s(num, L\"%02d\", i + 1);", "v4.7 slot zero-padded index missing"),
+    ("const int cols = 5;", "v4.7 slot matrix columns missing"),
+    ("int cols = 5;", "v4.7 slot matrix columns missing"),
+    ("const int rows = (kTestTaskCount + cols - 1) / cols;", "v4.7 slot matrix rows missing"),
+    ("L\"渲染舞台 · 待机\"", "v4.7 idle stage caption missing"),
+    ("L\"渲染舞台 · 已完成\"", "v4.7 idle stage completed caption missing"),
+    ("L\"渲染舞台 · 未通过\"", "v4.7 idle stage failed caption missing"),
+    ("L\"渲染舞台 · 已中止\"", "v4.7 idle stage aborted caption missing"),
+    ("L\"渲染舞台 · 初始化失败\"", "v4.7 idle stage init-failed caption missing"),
+    ("push(.17f,0); push(.22f,1);", "v4.7 idle pass waveform missing"),
+    ("push(.30f,0); push(.35f,1);", "v4.7 idle fail waveform missing"),
+    ("RGB(37, 52, 43)", "v4.7 pending status rail color missing"),
+    ("fillRound(dc, g_logCard, S(14), C_INSET, C_CARD_BORDER);", "v4.7 log card inset surface missing"),
+    ("auto wrapOverflowLine = [&](const std::wstring& src) -> std::wstring {", "v4.7 long-token log wrap helper missing"),
+    ("std::wstring disp = wrapOverflowLine(ln);", "v4.7 log cache does not wrap overflow lines"),
+    ("GetTextExtentPoint32W(dc, trial.c_str(), (int)trial.size(), &sz);", "v4.7 log wrap does not measure real font"),
+    ("int btnH = S(dense ? 40 : 46);", "v4.7 button heights missing"),
+    ("int smallH = S(dense ? 30 : 36);", "v4.7 quiet button heights missing"),
+    ("int statusH = S(dense ? 28 : 34);", "v4.7 status bar heights missing"),
+    ("statsH = std::min(S(112), std::max(S(100), maxStats));", "v4.7 dense stats height rule missing"),
+    ("L\"[ui] v4.7 界面重设计：石墨+信号橙仪器工作台 · 5×3 测试槽位 · 单行 4 列性能读数 · 脉冲波形待机视图\"", "v4.7 missing redesign startup log"),
+]:
+    check(token in main, msg)
+_v47_log = main[main.index("static void paintLogCard(HDC dc) {"):main.index("static void paintTaskStrip(HDC dc) {")]
+check("GetTextExtentPoint32W" in _v47_log and "trial.c_str()" in _v47_log, "v4.7 log wrap missing font measurement")
+_v47_strip = main[main.index("static void paintTaskStrip(HDC dc) {"):main.index("// v4.5: keep a single client-sized compatible bitmap")]
+check("drawTextIn(dc, num, idxR" in _v47_strip, "v4.7 task strip missing slot number render")
+check("MoveToEx(dc, gx + S(1), gy + S(5), nullptr);" in _v47_strip, "v4.7 task strip missing check glyph")
+check("MoveToEx(dc, gx + S(2), gy + S(2), nullptr);" in _v47_strip, "v4.7 task strip missing cross glyph")
+_v47_stats = main[main.index("static void paintStatsCard(HDC dc) {"):main.index("static void paintLiveStats() {")]
+check("const wchar_t* labels[4]" in _v47_stats and "L\"平均帧耗时\"" in _v47_stats and "L\"最慢帧\"" in _v47_stats and "L\"渲染帧数\"" in _v47_stats, "v4.7 stats labels incomplete")
+check("drawStatValue(dc, i, vals[i], sg.value[i]);" in _v47_stats, "v4.7 stats card does not use shared value drawing")
+check("fillRound(dc, g_logCard, S(14), C_INSET, C_CARD_BORDER);" in main, "v4.7 log card not inset")
+# v4.7 README sync
+check("v4.7" in readme and "Test Bench" in readme and "5×3 测试槽位" in readme, "README missing v4.7 redesign summary")
+check("computeStatsGeom" in readme and "单行 4 列" in readme and "脉冲波形" in readme, "README missing v4.7 stats/idle design notes")
+check("硬折行" in readme or "贪心逐字符折行" in readme, "README missing v4.7 long-token log wrap note")
+check("design-preview" in readme and "未获明确授权前不编译" in readme, "README missing v4.7 preview/authorization boundary")
 
 # v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
 for token, msg in [
@@ -196,7 +259,7 @@ check("totalTaskSeconds()" in main, "main.cpp does not compute total task second
 check("约 63 秒" not in main, "main.cpp still contains hardcoded 63 秒")
 check("kTestTaskCount] = " not in main and "g_taskResults[16]" in main, "task result array not expanded")
 check("int rows = (kTestTaskCount + cols - 1) / cols;" in main, "task strip rows not dynamic")
-check("int taskStripH = dense ? S(124) : S(138);" in main, "task strip height not updated for 3 rows")
+check("int taskStripH = dense ? S(126) : S(146);" in main, "task strip height not updated for v4.7 slots")
 for ps, inc in [
     ("g_psRaymarch", "shaders_ps_raymarch.h"),
     ("g_psOcean", "shaders_ps_ocean.h"),
@@ -222,7 +285,7 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.6/v4.5 summary incomplete")
+check("v4.7" in readme and "v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.6/v4.5 summary incomplete")
 check("日志布局缓存" in readme and "GDI" in readme and "RoundRect" in readme and "后备缓冲" in readme, "README missing v4.5 paint fast path details")
 check("FeelCurve" in readme and "click-ripple" in readme and "copy-confirmation" in readme and "moving-border-button" in readme and "toast-exit" in readme, "README missing FeelCurve effect ports")
 check("整窗绘制" in readme and "75 ms" in readme, "README missing adaptive slow-paint fallback note")
@@ -276,4 +339,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.6 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.7 source checks passed")

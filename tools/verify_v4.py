@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.7 (Test Bench UI redesign: graphite + signal orange palette, 5x3 test slots, single-row 4-column live stats with shrink-to-fit, pulse-wave idle viewport, long-token log wrap; plus v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.8 (Test Bench second pass: single-panel full-bleed instrument shell, darker telemetry rail, hero FPS + 3-column secondary metrics, flat 5x3 hairline task matrix, one dominant primary action + 3 compact secondary controls, flush log console, no nested cards; plus v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.7" in main, "main.cpp missing v4.7 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.7)" in main, "main.cpp missing v4.7 start log")
+check("A825 GPU 渲染自测 v4.8" in main, "main.cpp missing v4.8 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.8)" in main, "main.cpp missing v4.8 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.7.0.0"' in rc and '"ProductVersion", "4.7.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.7.0.0")
-check("FILEVERSION 4,7,0,0" in rc and "PRODUCTVERSION 4,7,0,0" in rc, "app.rc fixed FILEVERSION is not 4,7,0,0")
+check('"FileVersion", "4.8.0.0"' in rc and '"ProductVersion", "4.8.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.8.0.0")
+check("FILEVERSION 4,8,0,0" in rc and "PRODUCTVERSION 4,8,0,0" in rc, "app.rc fixed FILEVERSION is not 4,8,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -67,9 +67,10 @@ check("InvalidateRect(g_main, nullptr, FALSE);" not in _bt, "beginTask still tri
 for token, msg in [
     ("g_denseLayout", "main.cpp missing dense layout flag"),
     ("bool dense = h < S(620);", "main.cpp missing short-window dense threshold"),
-    ("int contentTop = dense ? S(52) :", "main.cpp dense header height missing"),
-    ("int maxStats = contentH - stagger - S(70);", "main.cpp missing guaranteed log card reserve"),
-    ("int logHead = dense ? S(32) : S(44);", "main.cpp missing dense log header"),
+    ("int headerH = dense ? S(46) : S(64);", "main.cpp dense header height missing"),
+    ("g_railRect = {railX, headerH, w, h};", "main.cpp missing full-bleed rail rect"),
+    ("int logHead = dense ? S(26) : S(28);", "main.cpp missing compressed log header"),
+    ("g_logBodyRect = {innerL, y + logHead, innerR, contentBottom - S(2)};", "main.cpp missing log body geometry"),
     ("g_testAborted", "main.cpp missing explicit abort flag"),
     ("L\"未通过 · 通过 %d / %d\"", "main.cpp missing failed task-strip meta text"),
     ("mark = L\"未通过\"; markColor = C_RED;", "main.cpp missing failed stats mark"),
@@ -88,7 +89,7 @@ for token, msg in [
     ("kCopyHoldMs = 1200", "v4.4 missing copy-confirmation hold 1200"),
     ("kBorderPeriodSec = 3.0f", "v4.4 missing moving-border period 3s"),
     ("kBorderThicknessPx = 3", "v4.4 missing moving-border thickness 3"),
-    ("kBorderCornerPx = 12", "v4.4 missing moving-border corner 12"),
+    ("kBorderCornerPx = 10", "v4.4 missing moving-border corner 10"),
     ("kToastEnterMs = 220", "v4.4 missing toast-exit enter 220"),
     ("kToastExitMs = 190", "v4.4 missing toast-exit exit 190"),
     ("kToastTravelPx = 16", "v4.4 missing toast-exit travel 16"),
@@ -171,30 +172,24 @@ check("GetDC(g_main)" in _live and "ReleaseDC(g_main, dc)" in _live, "v4.6 paint
 _rf_live = main[main.index("static void renderFrame() {"):main.index("// ---------------- UI painting ----------------")]
 check(_rf_live.index("paintLiveStats();") > _rf_live.index("g_statFps = fps;"), "v4.6 paintLiveStats called before live stats are updated")
 
-# v4.7: Test Bench UI redesign (graphite + signal orange) with extreme-data hardening.
+# v4.7: extreme-data hardening carried into v4.8 (shrink-to-fit values, unit drop guard,
+# pulse-wave idle viewport, long-token log wrap, 5x3 task matrix).
 for token, msg in [
-    ("C_INSET = RGB(8, 12, 10)", "v4.7 missing inset surface color"),
     ("C_ACCENT_INK = RGB(16, 21, 16)", "v4.7 missing primary button ink color"),
     ("C_BLUE = RGB(112, 199, 255)", "v4.7 missing live blue accent"),
     ("C_ACCENT = RGB(255, 138, 61)", "v4.7 missing signal orange accent"),
-    ("C_HAIRLINE = RGB(30, 42, 35)", "v4.7 missing hairline color"),
     ("g_fontMetricSmall", "v4.7 missing small metric font for overflow fallback"),
     ("struct StatsGeom", "v4.7 missing shared stats geometry struct"),
     ("static StatsGeom computeStatsGeom()", "v4.7 missing computeStatsGeom helper"),
-    ("int x1 = left + (totalW * 36) / 100;", "v4.7 stats FPS column not 36%"),
-    ("sg.rich = cardH >= S(205);", "v4.7 stats sparkline height rule missing"),
     ("font = g_fontStatValue;", "v4.7 FPS shrink fallback missing"),
     ("font = g_fontMetricSmall;", "v4.7 metric shrink fallback missing"),
-    ("if (unitX + unitW <= vr.right) {", "v4.7 unit-drop guard missing"),
+    ("bool showUnit = (vw + gap + unitW <= cellW);", "v4.7 unit-drop guard missing"),
     ("static void drawStatValue(", "v4.7 drawStatValue helper missing"),
     ("static int measureTextW(", "v4.7 text measure helper missing"),
-    ("int divY = dense ? S(48) : S(74);", "v4.7 compact header divider missing"),
-    ("int divY", "v4.7 header divider missing"),
     ("g.DrawLines(&pen, pts, 8);", "v4.7 header pulse logo missing"),
     ("wchar_t num[8];", "v4.7 slot index label missing"),
     ("swprintf_s(num, L\"%02d\", i + 1);", "v4.7 slot zero-padded index missing"),
     ("const int cols = 5;", "v4.7 slot matrix columns missing"),
-    ("int cols = 5;", "v4.7 slot matrix columns missing"),
     ("const int rows = (kTestTaskCount + cols - 1) / cols;", "v4.7 slot matrix rows missing"),
     ("L\"渲染舞台 · 待机\"", "v4.7 idle stage caption missing"),
     ("L\"渲染舞台 · 已完成\"", "v4.7 idle stage completed caption missing"),
@@ -203,33 +198,85 @@ for token, msg in [
     ("L\"渲染舞台 · 初始化失败\"", "v4.7 idle stage init-failed caption missing"),
     ("push(.17f,0); push(.22f,1);", "v4.7 idle pass waveform missing"),
     ("push(.30f,0); push(.35f,1);", "v4.7 idle fail waveform missing"),
-    ("RGB(37, 52, 43)", "v4.7 pending status rail color missing"),
-    ("fillRound(dc, g_logCard, S(14), C_INSET, C_CARD_BORDER);", "v4.7 log card inset surface missing"),
     ("auto wrapOverflowLine = [&](const std::wstring& src) -> std::wstring {", "v4.7 long-token log wrap helper missing"),
     ("std::wstring disp = wrapOverflowLine(ln);", "v4.7 log cache does not wrap overflow lines"),
     ("GetTextExtentPoint32W(dc, trial.c_str(), (int)trial.size(), &sz);", "v4.7 log wrap does not measure real font"),
-    ("int btnH = S(dense ? 40 : 46);", "v4.7 button heights missing"),
-    ("int smallH = S(dense ? 30 : 36);", "v4.7 quiet button heights missing"),
-    ("int statusH = S(dense ? 28 : 34);", "v4.7 status bar heights missing"),
-    ("statsH = std::min(S(112), std::max(S(100), maxStats));", "v4.7 dense stats height rule missing"),
-    ("L\"[ui] v4.7 界面重设计：石墨+信号橙仪器工作台 · 5×3 测试槽位 · 单行 4 列性能读数 · 脉冲波形待机视图\"", "v4.7 missing redesign startup log"),
 ]:
     check(token in main, msg)
-_v47_log = main[main.index("static void paintLogCard(HDC dc) {"):main.index("static void paintTaskStrip(HDC dc) {")]
-check("GetTextExtentPoint32W" in _v47_log and "trial.c_str()" in _v47_log, "v4.7 log wrap missing font measurement")
-_v47_strip = main[main.index("static void paintTaskStrip(HDC dc) {"):main.index("// v4.5: keep a single client-sized compatible bitmap")]
-check("drawTextIn(dc, num, idxR" in _v47_strip, "v4.7 task strip missing slot number render")
-check("MoveToEx(dc, gx + S(1), gy + S(5), nullptr);" in _v47_strip, "v4.7 task strip missing check glyph")
-check("MoveToEx(dc, gx + S(2), gy + S(2), nullptr);" in _v47_strip, "v4.7 task strip missing cross glyph")
-_v47_stats = main[main.index("static void paintStatsCard(HDC dc) {"):main.index("static void paintLiveStats() {")]
-check("const wchar_t* labels[4]" in _v47_stats and "L\"平均帧耗时\"" in _v47_stats and "L\"最慢帧\"" in _v47_stats and "L\"渲染帧数\"" in _v47_stats, "v4.7 stats labels incomplete")
-check("drawStatValue(dc, i, vals[i], sg.value[i]);" in _v47_stats, "v4.7 stats card does not use shared value drawing")
-check("fillRound(dc, g_logCard, S(14), C_INSET, C_CARD_BORDER);" in main, "v4.7 log card not inset")
-# v4.7 README sync
-check("v4.7" in readme and "Test Bench" in readme and "5×3 测试槽位" in readme, "README missing v4.7 redesign summary")
-check("computeStatsGeom" in readme and "单行 4 列" in readme and "脉冲波形" in readme, "README missing v4.7 stats/idle design notes")
+
+# v4.8: Test Bench second pass — single-panel instrument shell (no nested cards).
+for token, msg in [
+    ("C_RAIL = RGB(13, 20, 16)", "v4.8 missing telemetry rail surface color"),
+    ("C_STAGE = RGB(5, 8, 6)", "v4.8 missing stage viewport color"),
+    ("C_TEXT2 = RGB(214, 227, 217)", "v4.8 missing secondary text color"),
+    ("C_FAINT = RGB(92, 113, 99)", "v4.8 missing faint text color"),
+    ("C_MATRIX_LINE = RGB(24, 36, 29)", "v4.8 missing flat matrix grid color"),
+    ("C_LINE_STRONG = RGB(38, 54, 44)", "v4.8 missing adapter pill border color"),
+    ("C_HAIRLINE = RGB(28, 41, 33)", "v4.8 hairline color out of sync"),
+    ("g_railRect", "v4.8 missing full-bleed rail rect"),
+    ("g_stageFrameRect", "v4.8 missing stage frame rect"),
+    ("static void drawSignalDot(HDC dc, int cx, int cy, COLORREF col, COLORREF surface)", "v4.8 missing shared signal dot helper"),
+    ("int headerH = dense ? S(46) : S(64);", "v4.8 header height missing"),
+    ("int railW = dense ? S(360) : S(392);", "v4.8 rail width rule missing"),
+    ("int innerL = railX + (dense ? S(14) : S(18));", "v4.8 rail inner padding missing"),
+    ("int headerH = S(dense ? 18 : 20);", "v4.8 stats header height missing"),
+    ("int heroH = S(dense ? 44 : 50);", "v4.8 hero FPS row height missing"),
+    ("int colW = totalW / 3;", "v4.8 secondary metrics not 3 columns"),
+    ("sg.rich = (g_statsCard.bottom - g_statsCard.top) >= S(200);", "v4.8 sparkline height gate missing"),
+    ("drawStatValue(dc, 0, b1, sg.value[0]);", "v4.8 hero FPS not drawn through shared value helper"),
+    ("const wchar_t* labels[3] = {L\"平均帧耗时\", L\"最慢帧\", L\"渲染帧数\"};", "v4.8 secondary metric labels incomplete"),
+    ("drawStatValue(dc, i + 1, vals[i], sg.value[i + 1]);", "v4.8 secondary metrics not drawn through shared helper"),
+    ("FillRect(dc, &vr, bg);", "v4.8 live refresh does not clear value+unit rect"),
+    ("HBRUSH bg = CreateSolidBrush(C_RAIL);", "v4.8 live refresh does not use rail surface color"),
+    ("int matrixTop = headTop + headH + S(dense ? 4 : 5);", "v4.8 flat matrix top rule missing"),
+    ("int colW = sw / cols;", "v4.8 flat matrix column width missing"),
+    ("int rowH = (matrixBottom - matrixTop) / rows;", "v4.8 flat matrix row height missing"),
+    ("auto cellRect = [&](int i, bool trimRight, bool trimBottom) -> RECT {", "v4.8 flat matrix cell helper missing"),
+    ("L\"任务序列\"", "v4.8 task matrix title missing"),
+    ("L\"实时渲染预览\"", "v4.8 stage caption missing"),
+    ("L\"空格 启停\"", "v4.8 status hint missing"),
+    ("int taskH = dense ? S(122) : S(146);", "v4.8 task strip height missing"),
+    ("int stageHeadH = dense ? S(30) : S(34);", "v4.8 stage header height missing"),
+    ("int smallW = (innerR - innerL - gapS * 2) / 3;", "v4.8 secondary control row not 3 columns"),
+    ("g_rectStart = {innerL, y, innerR, y + btnH};", "v4.8 primary button not full rail width"),
+    ("int smallH = S(dense ? 30 : 34);", "v4.8 compact button heights missing"),
+    ("int statusH = S(dense ? 30 : 34);", "v4.8 flat status row height missing"),
+    ("statsH = S(104);", "v4.8 dense stats height missing"),
+    ("statsH = (railContentH < S(640)) ? S(136) : S(224);", "v4.8 normal stats height rule missing"),
+    ("fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);", "v4.8 stage frame missing"),
+    ("RGB(28, 42, 34)", "v4.8 pending status rail color missing"),
+    ("L\"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区\"", "v4.8 missing redesign startup log"),
+]:
+    check(token in main, msg)
+# Single-panel shell: the old nested card fills must be gone.
+for stale, msg in [
+    ("fillRound(dc, g_canvasCard,", "v4.8 stale rounded canvas card fill still present"),
+    ("fillRound(dc, g_statsCard,", "v4.8 stale rounded stats card fill still present"),
+    ("fillRound(dc, g_logCard,", "v4.8 stale rounded log card fill still present"),
+    ("fillRound(dc, g_statusRect,", "v4.8 stale rounded status card fill still present"),
+    ("int x1 = left + (totalW * 36) / 100;", "v4.8 stale 4-column stats layout still present"),
+]:
+    check(stale not in main, msg)
+_v48_log = main[main.index("static void paintLogCard(HDC dc) {"):main.index("static void paintTaskStrip(HDC dc) {")]
+check("GetTextExtentPoint32W" in _v48_log and "trial.c_str()" in _v48_log, "v4.7 log wrap missing font measurement")
+_v48_strip = main[main.index("static void paintTaskStrip(HDC dc) {"):main.index("// v4.5: keep a single client-sized compatible bitmap")]
+check("drawTextIn(dc, num, idxR" in _v48_strip, "v4.8 task matrix missing index render")
+check("MoveToEx(dc, gx + S(1), gy + S(5), nullptr);" in _v48_strip, "v4.8 task matrix missing check glyph")
+check("MoveToEx(dc, gx + S(2), gy + S(2), nullptr);" in _v48_strip, "v4.8 task matrix missing cross glyph")
+check("fillRound(" not in _v48_strip, "v4.8 task matrix still draws rounded chips")
+_v48_stats = main[main.index("static void paintStatsCard(HDC dc) {"):main.index("static void paintLiveStats() {")]
+check("drawStatValue(dc, 0, b1, sg.value[0]);" in _v48_stats and "drawStatValue(dc, i + 1, vals[i], sg.value[i + 1]);" in _v48_stats, "v4.8 stats card does not use shared value drawing")
+check("fillRound(" not in _v48_stats, "v4.8 stats section still fills a rounded card")
+_v48_main = main[main.index("static void paintMain(HDC target, int w, int h) {"):main.index("// v4.4: 记录整窗 GDI+ 绘制耗时")]
+check("FillRect(dc, &g_railRect, railB);" in _v48_main, "v4.8 paintMain missing full-bleed rail background")
+check("fillHairline(dc, 0, headerH, w, headerH + lw, C_HAIRLINE);" in _v48_main, "v4.8 paintMain missing full-width header rule")
+check("fillRound(dc, g_stageFrameRect, S(6), C_STAGE, C_HAIRLINE);" in _v48_main, "v4.8 paintMain missing stage frame")
+# v4.8 README sync
+check("v4.8" in readme and "v4.7" in readme and "Test Bench" in readme, "README missing v4.8/v4.7 redesign summary")
+check("单面板" in readme and "满幅遥测栏" in readme and "扁平 5×3" in readme, "README missing v4.8 single-panel design notes")
+check("computeStatsGeom" in readme and "主 FPS" in readme and "脉冲波形" in readme, "README missing v4.8 stats/idle design notes")
 check("硬折行" in readme or "贪心逐字符折行" in readme, "README missing v4.7 long-token log wrap note")
-check("design-preview" in readme and "未获明确授权前不编译" in readme, "README missing v4.7 preview/authorization boundary")
+check("design-preview" in readme and "未获明确授权前不编译" in readme, "README missing preview/authorization boundary")
 
 # v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
 for token, msg in [
@@ -259,7 +306,7 @@ check("totalTaskSeconds()" in main, "main.cpp does not compute total task second
 check("约 63 秒" not in main, "main.cpp still contains hardcoded 63 秒")
 check("kTestTaskCount] = " not in main and "g_taskResults[16]" in main, "task result array not expanded")
 check("int rows = (kTestTaskCount + cols - 1) / cols;" in main, "task strip rows not dynamic")
-check("int taskStripH = dense ? S(126) : S(146);" in main, "task strip height not updated for v4.7 slots")
+check("int taskH = dense ? S(122) : S(146);" in main, "task strip height not updated for v4.8 matrix")
 for ps, inc in [
     ("g_psRaymarch", "shaders_ps_raymarch.h"),
     ("g_psOcean", "shaders_ps_ocean.h"),
@@ -285,7 +332,7 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.7" in readme and "v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.6/v4.5 summary incomplete")
+check("v4.8" in readme and "v4.7" in readme and "v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README version summary incomplete")
 check("日志布局缓存" in readme and "GDI" in readme and "RoundRect" in readme and "后备缓冲" in readme, "README missing v4.5 paint fast path details")
 check("FeelCurve" in readme and "click-ripple" in readme and "copy-confirmation" in readme and "moving-border-button" in readme and "toast-exit" in readme, "README missing FeelCurve effect ports")
 check("整窗绘制" in readme and "75 ms" in readme, "README missing adaptive slow-paint fallback note")
@@ -339,4 +386,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.7 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.8 source checks passed")

@@ -1716,6 +1716,7 @@ static void resetStats() {
 static void finishAllTests(bool aborted, bool deviceLost);
 static void beginTask(int idx);
 static void paintMainWindowNow();
+static void paintLiveStats();
 
 static void startTest() {
     if (g_running) return;
@@ -1730,8 +1731,8 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.5) ===");
-    logLine(L"[ui] 测量期间挂起主窗口重绘与周期刷新，仅在任务边界同步绘制一次，避免 GDI+ 重绘阻塞渲染帧");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.6) ===");
+    logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
     logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
@@ -2471,8 +2472,9 @@ static void renderFrame() {
             memmove(g_fpsHist, g_fpsHist + 1, sizeof(float) * (kFpsHistMax - 1));
             g_fpsHist[kFpsHistMax - 1] = (float)fps;
         }
-        // v4.3：不在这里 InvalidateRect——每秒统计只写日志并更新曲线样本；
-        // 界面在下一次任务边界同步绘制，避免整窗 GDI+ 重绘阻塞渲染循环。
+        // v4.6：实时显示每秒统计——只把性能卡的 4 个数值矩形用 GDI 局部重绘到窗口 DC，
+        // 不 InvalidateRect、不触发整窗绘制，保持 v4.3 测量期重绘隔离与帧节奏。
+        paintLiveStats();
         resetWindowCounters(after);
     }
 }
@@ -3242,7 +3244,7 @@ static void paintStatsCard(HDC dc) {
     for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].completed) finishedCount++;
     std::wstring mark;
     COLORREF markColor = C_MUTED;
-    if (g_running) { mark = L"测量中 · 结束刷新"; markColor = C_BLUE; }
+    if (g_running) { mark = L"实时更新"; markColor = C_BLUE; }
     else if (g_testCompleted) { mark = L"全部通过"; markColor = C_GREEN; }
     else if (touchedCount > 0) {
         if (g_testAborted) { mark = L"已中止"; markColor = C_AMBER; }
@@ -3360,6 +3362,75 @@ static void paintStatsCard(HDC dc) {
                    g_fontStatValue, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         drawTextIn(dc, stats[i].unit, lr, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
+}
+
+// v4.6: 实时性能数值局部刷新。运行期每秒 [stat] 更新后调用：只把性能卡的数值矩形
+// 直接用 GDI 画到窗口 DC（实色 C_CARD 底 + 数值文本），不调用 InvalidateRect，也不
+// 触发整窗绘制；标题、单位、标签、分隔线与任务条带仍由任务边界整窗同步刷新。
+static void paintLiveStats() {
+    if (!g_main || !g_running) return;
+    HDC dc = GetDC(g_main);
+    if (!dc) return;
+    int pad = S(14);
+    int left = g_statsCard.left + pad;
+    int right = g_statsCard.right - pad;
+    wchar_t b1[32], b2[32], b3[32], b4[32];
+    swprintf_s(b1, L"%.1f", g_statFps);
+    swprintf_s(b2, L"%.2f", g_statAvgMs);
+    swprintf_s(b3, L"%.2f", g_statMaxMs);
+    swprintf_s(b4, L"%llu", (unsigned long long)g_statFrames);
+    HBRUSH bg = CreateSolidBrush(C_CARD);
+    bool rich = (g_statsCard.bottom - g_statsCard.top) >= S(205);
+    if (rich) {
+        int y = g_statsCard.top + S(40);
+        // Clear the whole hero row so the old number width never leaves stale digits behind.
+        RECT heroBox = {left, y, right, y + S(46)};
+        FillRect(dc, &heroBox, bg);
+        RECT heroR = {left, y, left + S(226), y + S(46)};
+        drawTextIn(dc, b1, heroR, C_TEXT, g_fontHero, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SIZE hs = {};
+        HGDIOBJ oldHero = SelectObject(dc, g_fontHero);
+        GetTextExtentPoint32W(dc, b1, (int)wcslen(b1), &hs);
+        SelectObject(dc, oldHero);
+        RECT unitR = {std::min(left + (int)hs.cx + S(8), right - S(42)), y + S(10), right, y + S(38)};
+        drawTextIn(dc, L"FPS", unitR, C_MUTED, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        int secTop = g_statsCard.top + S(96);
+        int secH = S(42);
+        int colW = (right - left) / 3;
+        const wchar_t* vals[3] = {b2, b3, b4};
+        for (int i = 0; i < 3; ++i) {
+            int colL = left + i * colW + (i == 0 ? 0 : S(10));
+            int colR = left + (i + 1) * colW - (i == 2 ? 0 : S(6));
+            RECT vr = {colL, secTop + S(14), colR, secTop + secH};
+            FillRect(dc, &vr, bg);
+            drawTextIn(dc, vals[i], vr, C_TEXT, g_fontMetric,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    } else {
+        int top = g_statsCard.top + S(g_denseLayout ? 32 : 42);
+        int bottom = g_statsCard.bottom - S(g_denseLayout ? 6 : 10);
+        int midX = (left + right) / 2;
+        int midY = top + (bottom - top) / 2;
+        const wchar_t* vals[4] = {b1, b2, b3, b4};
+        for (int i = 0; i < 4; ++i) {
+            bool col = (i % 2) != 0;
+            bool row = (i / 2) != 0;
+            int cellL = col ? midX + S(13) : left;
+            int cellR = col ? right : midX - S(13);
+            int gapMid = S(g_denseLayout ? 4 : 6);
+            int cellT = row ? midY + gapMid : top;
+            int cellB = row ? bottom : midY - gapMid;
+            int cellH = cellB - cellT;
+            int labH = std::min(S(18), std::max(S(12), (cellH * 42) / 100));
+            RECT vr = {cellL, cellT + labH - S(1), cellR, cellB};
+            FillRect(dc, &vr, bg);
+            drawTextIn(dc, vals[i], vr, C_TEXT, g_fontStatValue,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+    DeleteObject(bg);
+    ReleaseDC(g_main, dc);
 }
 
 static COLORREF logLineColor(const std::wstring& s) {
@@ -4608,7 +4679,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.5",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.6",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4634,7 +4705,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.5 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.6 (Windows ARM64 / D3D11)");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {

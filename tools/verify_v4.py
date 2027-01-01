@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.5 (UI paint fast path + log layout cache + FeelCurve motion port + adaptive motion fallback + 6 ported scenes + dense layout + repaint isolation)."""
+"""Static acceptance checks for A825GpuSelfTest v4.6 (live stats partial refresh + UI paint fast path + log layout cache + FeelCurve motion port + adaptive motion fallback + 6 ported scenes + dense layout + repaint isolation)."""
 import re
 import struct
 import sys
@@ -31,19 +31,19 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.5" in main, "main.cpp missing v4.5 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.5)" in main, "main.cpp missing v4.5 start log")
+check("A825 GPU 渲染自测 v4.6" in main, "main.cpp missing v4.6 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.6)" in main, "main.cpp missing v4.6 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.5.0.0"' in rc and '"ProductVersion", "4.5.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.5.0.0")
-check("FILEVERSION 4,5,0,0" in rc and "PRODUCTVERSION 4,5,0,0" in rc, "app.rc fixed FILEVERSION is not 4,5,0,0")
+check('"FileVersion", "4.6.0.0"' in rc and '"ProductVersion", "4.6.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.6.0.0")
+check("FILEVERSION 4,6,0,0" in rc and "PRODUCTVERSION 4,6,0,0" in rc, "app.rc fixed FILEVERSION is not 4,6,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
     ("paintMainWindowNow", "main.cpp missing synchronous boundary paint helper"),
     ("syncStatsCardToTask", "main.cpp missing stats card alignment helper"),
-    ("L\"[ui] 测量期间挂起主窗口重绘与周期刷新，仅在任务边界同步绘制一次，避免 GDI+ 重绘阻塞渲染帧\"", "main.cpp missing repaint-isolation start log"),
+    ("L\"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制\"", "main.cpp missing repaint-isolation start log"),
     ("L\"[ui] 任务 %d/%d 边界界面刷新=%.0f ms（不计入任务计时与帧耗时）\"", "main.cpp missing boundary paint timing log"),
-    ("L\"测量中 · 结束刷新\"", "main.cpp missing running stats mark text"),
+    ("L\"实时更新\"", "main.cpp missing running stats mark text"),
     ("L\"任务 %d / %d · 测量中\"", "main.cpp missing running task-strip meta text"),
     ("L\"测量中 · 每项结束后刷新界面\"", "main.cpp missing running log-card meta text"),
     ("if (msg.message == WM_PAINT && g_running)", "main loop missing running WM_PAINT discard filter"),
@@ -150,6 +150,24 @@ check("std::vector<LogDrawLine>" not in _log_card, "v4.5 paintLogCard still rebu
 check(r"g_allLog.find(L'\n', start)" in _log_card, "v4.5 paintLogCard no longer reads log lines")
 check("for (size_t start = 0;" not in _log_card, "v4.5 paintLogCard still scans the log from offset 0")
 
+# v4.6: live stats card partial refresh (real-time FPS during measurement, without full-window repaint).
+for token, msg in [
+    ("static void paintLiveStats();", "v4.6 missing paintLiveStats forward declaration"),
+    ("static void paintLiveStats() {", "v4.6 missing paintLiveStats implementation"),
+    ("paintLiveStats();", "v4.6 renderFrame does not call paintLiveStats on stat update"),
+    ("HDC dc = GetDC(g_main);", "v4.6 paintLiveStats does not draw directly into the window DC"),
+    ("FillRect(dc, &vr, bg);", "v4.6 paintLiveStats does not clear value rects before redraw"),
+    ("FillRect(dc, &heroBox, bg);", "v4.6 paintLiveStats does not clear rich hero rect before redraw"),
+    ("L\"实时更新\"", "v4.6 running stats mark text missing"),
+]:
+    check(token in main, msg)
+_live = main[main.index("static void paintLiveStats() {"):main.index("static COLORREF logLineColor(const std::wstring& s)")]
+check("InvalidateRect" not in _live, "v4.6 paintLiveStats must not call InvalidateRect")
+check("paintMain" not in _live, "v4.6 paintLiveStats must not call full-window paint")
+check("GetDC(g_main)" in _live and "ReleaseDC(g_main, dc)" in _live, "v4.6 paintLiveStats must pair GetDC/ReleaseDC")
+_rf_live = main[main.index("static void renderFrame() {"):main.index("// ---------------- UI painting ----------------")]
+check(_rf_live.index("paintLiveStats();") > _rf_live.index("g_statFps = fps;"), "v4.6 paintLiveStats called before live stats are updated")
+
 # v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
 for token, msg in [
     ("g_animationsEnabled", "main.cpp missing animation preference flag"),
@@ -204,11 +222,12 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.5 summary incomplete")
+check("v4.6" in readme and "v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.6/v4.5 summary incomplete")
 check("日志布局缓存" in readme and "GDI" in readme and "RoundRect" in readme and "后备缓冲" in readme, "README missing v4.5 paint fast path details")
 check("FeelCurve" in readme and "click-ripple" in readme and "copy-confirmation" in readme and "moving-border-button" in readme and "toast-exit" in readme, "README missing FeelCurve effect ports")
 check("整窗绘制" in readme and "75 ms" in readme, "README missing adaptive slow-paint fallback note")
 check("测量期挂起主窗口重绘" in readme or "运行期挂起主窗口重绘" in readme or "测量期间挂起主窗口重绘" in readme, "README missing repaint isolation note")
+check("局部刷新" in readme and "实时更新" in readme, "README missing v4.6 live stats partial refresh note")
 check("[ui]" in readme, "README missing [ui] boundary paint log note")
 check("SPI_GETCLIENTAREAANIMATION" in readme, "README missing reduced-motion / benchmark guard note")
 check("AIO-Graphics-Test" in readme and "Apache-2.0" in readme, "README missing third-party attribution")
@@ -257,4 +276,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.5 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.6 source checks passed")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.4 (FeelCurve UI motion port + adaptive motion fallback + 6 ported scenes + dense layout + repaint isolation)."""
+"""Static acceptance checks for A825GpuSelfTest v4.5 (UI paint fast path + log layout cache + FeelCurve motion port + adaptive motion fallback + 6 ported scenes + dense layout + repaint isolation)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.4" in main, "main.cpp missing v4.4 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.4)" in main, "main.cpp missing v4.4 start log")
+check("A825 GPU 渲染自测 v4.5" in main, "main.cpp missing v4.5 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.5)" in main, "main.cpp missing v4.5 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.4.0.0"' in rc and '"ProductVersion", "4.4.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.4.0.0")
-check("FILEVERSION 4,4,0,0" in rc and "PRODUCTVERSION 4,4,0,0" in rc, "app.rc fixed FILEVERSION is not 4,4,0,0")
+check('"FileVersion", "4.5.0.0"' in rc and '"ProductVersion", "4.5.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.5.0.0")
+check("FILEVERSION 4,5,0,0" in rc and "PRODUCTVERSION 4,5,0,0" in rc, "app.rc fixed FILEVERSION is not 4,5,0,0")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -119,6 +119,37 @@ check("bool animate = uiMotionAllowed();" in _draw_btn, "drawButton missing unif
 check("if (!movingBorderActive()) return;" in main, "drawMovingBorder missing active trigger guard")
 check("if (!uiMotionAllowed()) return;" in main, "drawButtonRipple missing motion gate")
 
+# v4.5: high-DPI UI paint fast path (incremental log layout cache + GDI RoundRect + reusable back buffer).
+for token, msg in [
+    ("struct CachedLogLine", "v4.5 missing incremental log layout cache entry type"),
+    ("g_logLayoutLines", "v4.5 missing cached log layout lines"),
+    ("g_logLayoutConsumed", "v4.5 missing cached log consumed offset"),
+    ("g_logLayoutTextW", "v4.5 missing log layout width key"),
+    ("g_logLayoutFont", "v4.5 missing log layout font key"),
+    ("g_logLayoutScale", "v4.5 missing log layout DPI key"),
+    ("g_logLayoutContentH", "v4.5 missing cached log content height"),
+    ("if (end == std::wstring::npos) break;  // wait for the line to be complete", "v4.5 log cache does not wait for complete lines"),
+    ("g_logLayoutLines.push_back(std::move(cl));", "v4.5 log cache does not append incremental lines"),
+    ("for (const auto& ln : g_logLayoutLines) {", "v4.5 log card does not draw from cached layout"),
+    ("static bool gdiRoundFastPath()", "v4.5 missing high-DPI GDI round fast path gate"),
+    ("return g_scale >= 2.0f;", "v4.5 GDI fast path gate must use g_scale >= 2.0f"),
+    ("static HBITMAP ensurePaintBackBuffer(HDC target, int w, int h)", "v4.5 missing reusable paint back buffer helper"),
+    ("if (g_paintBackBmp && g_paintBackW == w && g_paintBackH == h) return g_paintBackBmp;", "v4.5 back buffer not reused when size unchanged"),
+    ("HBITMAP bmp = ensurePaintBackBuffer(target, w, h);", "v4.5 paintMain does not use the cached back buffer"),
+    ("DeleteObject(g_paintBackBmp);", "v4.5 WM_DESTROY does not free the back buffer"),
+    ("L\"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲\"", "v4.5 missing high-DPI paint path startup log"),
+    ("L\"[ui] 标准 DPI 绘制路径：GDI+ 抗锯齿圆角 + 增量日志布局缓存 + 复用后备缓冲\"", "v4.5 missing standard-DPI paint path startup log"),
+]:
+    check(token in main, msg)
+check(main.count("RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);") >= 2, "v4.5 GDI fast path missing RoundRect in fillRound/strokeRound")
+_paint_main = main[main.index("static void paintMain(HDC target, int w, int h) {"):main.index("// v4.4: 记录整窗 GDI+ 绘制耗时")]
+check("DeleteObject(bmp);" not in _paint_main, "v4.5 paintMain still deletes cached back buffer each paint")
+check("CreateCompatibleBitmap(target, w, h);" not in _paint_main, "v4.5 paintMain still allocates a bitmap per paint")
+_log_card = main[main.index("static void paintLogCard(HDC dc) {"):main.index("static void paintTaskStrip(HDC dc) {")]
+check("std::vector<LogDrawLine>" not in _log_card, "v4.5 paintLogCard still rebuilds all log lines per paint")
+check(r"g_allLog.find(L'\n', start)" in _log_card, "v4.5 paintLogCard no longer reads log lines")
+check("for (size_t start = 0;" not in _log_card, "v4.5 paintLogCard still scans the log from offset 0")
+
 # v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
 for token, msg in [
     ("g_animationsEnabled", "main.cpp missing animation preference flag"),
@@ -173,7 +204,8 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.4 summary incomplete")
+check("v4.5" in readme and "v4.4" in readme and "v4.3" in readme and "v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.5 summary incomplete")
+check("日志布局缓存" in readme and "GDI" in readme and "RoundRect" in readme and "后备缓冲" in readme, "README missing v4.5 paint fast path details")
 check("FeelCurve" in readme and "click-ripple" in readme and "copy-confirmation" in readme and "moving-border-button" in readme and "toast-exit" in readme, "README missing FeelCurve effect ports")
 check("整窗绘制" in readme and "75 ms" in readme, "README missing adaptive slow-paint fallback note")
 check("测量期挂起主窗口重绘" in readme or "运行期挂起主窗口重绘" in readme or "测量期间挂起主窗口重绘" in readme, "README missing repaint isolation note")
@@ -225,4 +257,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.4 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.5 source checks passed")

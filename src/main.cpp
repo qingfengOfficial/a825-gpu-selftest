@@ -232,6 +232,21 @@ static int g_logScroll = 0;
 static int g_logContentH = 0;
 static int g_logViewH = 0;
 static bool g_logFollow = true;
+// v4.5: incremental log layout cache. Measuring every log line with DrawTextW(DT_CALCRECT)
+// on each full-window repaint was O(total log) and reached 1.9 s at 250% DPI; now only newly
+// appended lines are measured and the cache is invalidated on width/font/DPI/log-trim changes.
+struct CachedLogLine {
+    int y;
+    int h;
+    COLORREF color;
+    std::wstring text;
+};
+static std::vector<CachedLogLine> g_logLayoutLines;
+static size_t g_logLayoutConsumed = 0;
+static int g_logLayoutTextW = -1;
+static HFONT g_logLayoutFont = nullptr;
+static float g_logLayoutScale = 0.0f;
+static int g_logLayoutContentH = 0;
 static std::wstring g_statusText = L"正在初始化…";
 static std::wstring g_toastText;
 static ULONGLONG g_toastStart = 0;
@@ -397,6 +412,11 @@ static std::wstring g_logDir;
 static std::wstring g_logPath;
 static HANDLE g_logFile = INVALID_HANDLE_VALUE;
 static std::wstring g_allLog;
+
+// v4.5: reusable paint back buffer (sized to the client area, kept across repaints).
+static HBITMAP g_paintBackBmp = nullptr;
+static int g_paintBackW = 0;
+static int g_paintBackH = 0;
 
 static LARGE_INTEGER g_qpf = {};
 static LARGE_INTEGER g_qpcStart = {};
@@ -1710,7 +1730,7 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.4) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.5) ===");
     logLine(L"[ui] 测量期间挂起主窗口重绘与周期刷新，仅在任务边界同步绘制一次，避免 GDI+ 重绘阻塞渲染帧");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -2518,9 +2538,34 @@ static void makeRoundPath(Gdiplus::GraphicsPath& path, const RECT& r, int radius
     path.CloseFigure();
 }
 
+// v4.5: at high DPI (PocketNT 250%) rounded shapes use GDI RoundRect; GDI+ anti-aliased
+// paths there cost hundreds of ms per full repaint on this device. Normal DPI keeps GDI+.
+static bool gdiRoundFastPath() {
+    return g_scale >= 2.0f;
+}
+
 // Antialiased rounded rectangle through GDI+; GDI RoundRect is aliased at 1x scale.
 static void fillRound(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF border) {
     if (r.right <= r.left || r.bottom <= r.top) return;
+    if (gdiRoundFastPath()) {
+        HBRUSH br = CreateSolidBrush(fill);
+        HGDIOBJ oldB = SelectObject(dc, br);
+        HGDIOBJ oldP = nullptr;
+        HPEN pen = nullptr;
+        if (border != fill) {
+            pen = CreatePen(PS_SOLID, 1, border);
+            oldP = SelectObject(dc, pen);
+        } else {
+            oldP = SelectObject(dc, GetStockObject(NULL_PEN));
+        }
+        int d = std::max(1, radius * 2);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
+        SelectObject(dc, oldP);
+        SelectObject(dc, oldB);
+        if (pen) DeleteObject(pen);
+        DeleteObject(br);
+        return;
+    }
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
@@ -2581,6 +2626,18 @@ static void fillRoundAlpha(HDC dc, const RECT& r, int radius, COLORREF fill, int
 
 static void strokeRound(HDC dc, const RECT& r, int radius, COLORREF color, float width) {
     if (r.right <= r.left || r.bottom <= r.top) return;
+    if (gdiRoundFastPath()) {
+        int pw = std::max(1, (int)(width + 0.5f));
+        HPEN pen = CreatePen(PS_SOLID, pw, color);
+        HGDIOBJ oldP = SelectObject(dc, pen);
+        HGDIOBJ oldB = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        int d = std::max(1, radius * 2);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
+        SelectObject(dc, oldB);
+        SelectObject(dc, oldP);
+        DeleteObject(pen);
+        return;
+    }
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
@@ -3350,16 +3407,22 @@ static void paintLogCard(HDC dc) {
     int textW = std::max(1, viewW - S(18));
     g_logViewH = viewH;
 
-    struct LogDrawLine { int y; int h; COLORREF color; std::wstring text; };
-    std::vector<LogDrawLine> lines;
-    int contentH = 0;
-    if (!g_allLog.empty()) {
+    // v4.5: 增量日志布局缓存——只测量新追加的行，宽度/字体/DPI 变化或日志裁剪时整体失效。
+    if (textW != g_logLayoutTextW || g_fontMono != g_logLayoutFont ||
+        g_scale != g_logLayoutScale || g_allLog.size() < g_logLayoutConsumed) {
+        g_logLayoutLines.clear();
+        g_logLayoutConsumed = 0;
+        g_logLayoutContentH = 0;
+        g_logLayoutTextW = textW;
+        g_logLayoutFont = g_fontMono;
+        g_logLayoutScale = g_scale;
+    }
+    if (g_logLayoutConsumed < g_allLog.size()) {
         HGDIOBJ old = SelectObject(dc, g_fontMono);
-        size_t start = 0;
-        lines.reserve(64);
+        size_t start = g_logLayoutConsumed;
         while (start < g_allLog.size()) {
             size_t end = g_allLog.find(L'\n', start);
-            if (end == std::wstring::npos) end = g_allLog.size();
+            if (end == std::wstring::npos) break;  // wait for the line to be complete
             std::wstring ln = g_allLog.substr(start, end - start);
             if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
             if (!ln.empty()) {
@@ -3367,13 +3430,16 @@ static void paintLogCard(HDC dc) {
                 DrawTextW(dc, ln.c_str(), (int)ln.size(), &mr,
                           DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
                 int lh = std::max((int)mr.bottom, S(16)) + S(4);
-                lines.push_back({contentH, lh, logLineColor(ln), std::move(ln)});
-                contentH += lh;
+                CachedLogLine cl = {g_logLayoutContentH, lh, logLineColor(ln), std::move(ln)};
+                g_logLayoutContentH += lh;
+                g_logLayoutLines.push_back(std::move(cl));
             }
             start = end + 1;
+            g_logLayoutConsumed = start;
         }
         SelectObject(dc, old);
     }
+    int contentH = g_logLayoutContentH;
     g_logContentH = contentH;
     int maxScroll = std::max(0, contentH - viewH);
     if (g_logFollow) g_logScroll = maxScroll;
@@ -3382,13 +3448,13 @@ static void paintLogCard(HDC dc) {
 
     int saved = SaveDC(dc);
     IntersectClipRect(dc, body.left, body.top, body.right, body.bottom);
-    if (lines.empty()) {
+    if (g_logLayoutLines.empty()) {
         RECT er = {body.left, body.top, body.right, body.bottom};
         drawTextIn(dc, L"暂无日志", er, C_DIM, g_fontMono, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         HGDIOBJ old = SelectObject(dc, g_fontMono);
         SetBkMode(dc, TRANSPARENT);
-        for (const auto& ln : lines) {
+        for (const auto& ln : g_logLayoutLines) {
             int top = body.top - g_logScroll + ln.y;
             if (top + ln.h < body.top) continue;
             if (top > body.bottom) break;
@@ -3533,9 +3599,31 @@ static void paintTaskStrip(HDC dc) {
     }
 }
 
+// v4.5: keep a single client-sized compatible bitmap and reuse it across repaints.
+static HBITMAP ensurePaintBackBuffer(HDC target, int w, int h) {
+    if (g_paintBackBmp && g_paintBackW == w && g_paintBackH == h) return g_paintBackBmp;
+    if (g_paintBackBmp) {
+        DeleteObject(g_paintBackBmp);
+        g_paintBackBmp = nullptr;
+        g_paintBackW = 0;
+        g_paintBackH = 0;
+    }
+    g_paintBackBmp = CreateCompatibleBitmap(target, w, h);
+    if (g_paintBackBmp) {
+        g_paintBackW = w;
+        g_paintBackH = h;
+    }
+    return g_paintBackBmp;
+}
+
 static void paintMain(HDC target, int w, int h) {
     HDC dc = CreateCompatibleDC(target);
-    HBITMAP bmp = CreateCompatibleBitmap(target, w, h);
+    if (!dc) return;
+    HBITMAP bmp = ensurePaintBackBuffer(target, w, h);
+    if (!bmp) {
+        DeleteDC(dc);
+        return;
+    }
     HGDIOBJ oldBmp = SelectObject(dc, bmp);
 
     HBRUSH bg = CreateSolidBrush(C_BG);
@@ -3813,7 +3901,6 @@ static void paintMain(HDC target, int w, int h) {
 
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, oldBmp);
-    DeleteObject(bmp);
     DeleteDC(dc);
 }
 
@@ -4416,6 +4503,12 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             g_uiAnimTimerOn = false;
             g_copyOkStartMs = 0;
             g_copyStaticHold = false;
+            if (g_paintBackBmp) {
+                DeleteObject(g_paintBackBmp);
+                g_paintBackBmp = nullptr;
+                g_paintBackW = 0;
+                g_paintBackH = 0;
+            }
             g_running = false;
             cleanupD3D();
             closeLogFile();
@@ -4515,7 +4608,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.4",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.5",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4541,7 +4634,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.4 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.5 (Windows ARM64 / D3D11)");
+    if (g_scale >= 2.0f) {
+        logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
+    } else {
+        logLine(L"[ui] 标准 DPI 绘制路径：GDI+ 抗锯齿圆角 + 增量日志布局缓存 + 复用后备缓冲");
+    }
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

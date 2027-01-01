@@ -55,8 +55,8 @@ static const COLORREF C_TEXT = RGB(232, 239, 248);
 static const COLORREF C_MUTED = RGB(136, 152, 173);
 static const COLORREF C_DIM = RGB(124, 141, 166);
 static const COLORREF C_ACCENT = RGB(31, 111, 235);
-static const COLORREF C_ACCENT_HOT = RGB(26, 102, 217);
-static const COLORREF C_ACCENT_PRESS = RGB(23, 92, 204);
+static const COLORREF C_ACCENT_HOT = RGB(34, 113, 237);
+static const COLORREF C_ACCENT_PRESS = RGB(22, 88, 196);
 static const COLORREF C_GREEN = RGB(63, 185, 80);
 static const COLORREF C_RED = RGB(248, 81, 73);
 static const COLORREF C_AMBER = RGB(210, 153, 34);
@@ -231,7 +231,21 @@ static int g_logViewH = 0;
 static bool g_logFollow = true;
 static std::wstring g_statusText = L"正在初始化…";
 static std::wstring g_toastText;
+static ULONGLONG g_toastStart = 0;
 static ULONGLONG g_toastUntil = 0;
+static const ULONGLONG kToastDwellMs = 1800;
+static const int kToastFadeMs = 160;
+
+// UI micro-interaction state (hover/press easing; interruptible from the current value).
+static bool g_animationsEnabled = true;
+static float g_btnHotAnim[5] = {0, 0, 0, 0, 0};
+static float g_btnPressAnim[5] = {0, 0, 0, 0, 0};
+static bool g_uiAnimTimerOn = false;
+static ULONGLONG g_uiAnimLastTick = 0;
+static void kickUiAnimation();
+static void uiAnimTick();
+static void settleUiAnimationsForRun();
+static COLORREF mixColor(COLORREF a, COLORREF b, float t);
 
 static double g_statFps = 0.0;
 static double g_statAvgMs = 0.0;
@@ -494,9 +508,10 @@ static void updateHeader(const std::wstring& state) {
 
 static void showToast(const std::wstring& text) {
     g_toastText = text;
-    g_toastUntil = GetTickCount64() + 1800;
+    g_toastStart = GetTickCount64();
+    g_toastUntil = g_toastStart + kToastDwellMs;
     if (g_main) {
-        SetTimer(g_main, 1, 1800, nullptr);
+        kickUiAnimation();
         InvalidateRect(g_main, nullptr, FALSE);
     }
 }
@@ -1642,10 +1657,11 @@ static void startTest() {
     }
     resetStats();
     g_running = true;
+    settleUiAnimationsForRun();
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.0) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.1) ===");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
     logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
@@ -2436,6 +2452,40 @@ static void fillRound(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF
     }
 }
 
+static COLORREF mixColor(COLORREF a, COLORREF b, float t) {
+    t = std::max(0.0f, std::min(1.0f, t));
+    int r = (int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t + 0.5f);
+    int g = (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t + 0.5f);
+    int bl = (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t + 0.5f);
+    return RGB(std::max(0, std::min(255, r)), std::max(0, std::min(255, g)), std::max(0, std::min(255, bl)));
+}
+
+static float easeOutCubic(float t) {
+    t = std::max(0.0f, std::min(1.0f, t));
+    float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+
+static void fillRoundAlpha(HDC dc, const RECT& r, int radius, COLORREF fill, int fillAlpha,
+                           COLORREF border, int borderAlpha) {
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::GraphicsPath path;
+    makeRoundPath(path, r, radius);
+    if (fillAlpha > 0) {
+        Gdiplus::SolidBrush br(Gdiplus::Color((BYTE)std::max(0, std::min(255, fillAlpha)),
+                                              GetRValue(fill), GetGValue(fill), GetBValue(fill)));
+        g.FillPath(&br, &path);
+    }
+    if (borderAlpha > 0) {
+        Gdiplus::Pen pen(Gdiplus::Color((BYTE)std::max(0, std::min(255, borderAlpha)),
+                                        GetRValue(border), GetGValue(border), GetBValue(border)), 1.0f);
+        g.DrawPath(&pen, &path);
+    }
+}
+
 static void strokeRound(HDC dc, const RECT& r, int radius, COLORREF color, float width) {
     if (r.right <= r.left || r.bottom <= r.top) return;
     Gdiplus::Graphics g(dc);
@@ -2482,58 +2532,155 @@ static int hitButton(int x, int y) {
     return BTN_NONE;
 }
 
+static int buttonSlot(int id) {
+    return (id >= BTN_START && id <= BTN_OPEN) ? id : 0;
+}
+
+static float buttonHotTarget(int id) {
+    return (isButtonEnabled(id) && g_hotButton == id) ? 1.0f : 0.0f;
+}
+
+static float buttonPressTarget(int id) {
+    return (isButtonEnabled(id) && g_pressedButton == id && g_hotButton == id) ? 1.0f : 0.0f;
+}
+
+static void snapButtonAnimations() {
+    for (int id = BTN_START; id <= BTN_OPEN; ++id) {
+        g_btnHotAnim[id] = buttonHotTarget(id);
+        g_btnPressAnim[id] = buttonPressTarget(id);
+    }
+}
+
+// Starts the lightweight UI easing timer only when something actually moves. During a
+// benchmark run (g_running) or when the system asks for reduced motion, states snap instantly
+// so the UI thread never competes with the render loop for frame time.
+static void kickUiAnimation() {
+    if (!g_main) return;
+    if (!g_animationsEnabled || g_running) {
+        snapButtonAnimations();
+        if (g_uiAnimTimerOn) {
+            KillTimer(g_main, 2);
+            g_uiAnimTimerOn = false;
+        }
+        if (!g_toastText.empty()) {
+            ULONGLONG now = GetTickCount64();
+            if (now < g_toastUntil) {
+                SetTimer(g_main, 1, (UINT)std::max<ULONGLONG>(1, g_toastUntil - now), nullptr);
+            } else {
+                g_toastText.clear();
+            }
+        }
+        InvalidateRect(g_main, nullptr, FALSE);
+        return;
+    }
+    if (!g_uiAnimTimerOn) {
+        g_uiAnimLastTick = GetTickCount64();
+        if (SetTimer(g_main, 2, 15, nullptr)) g_uiAnimTimerOn = true;
+    }
+}
+
+static void settleUiAnimationsForRun() {
+    snapButtonAnimations();
+    if (!g_main) return;
+    if (g_uiAnimTimerOn) {
+        KillTimer(g_main, 2);
+        g_uiAnimTimerOn = false;
+    }
+    if (!g_toastText.empty()) {
+        ULONGLONG now = GetTickCount64();
+        if (now < g_toastUntil) {
+            SetTimer(g_main, 1, (UINT)std::max<ULONGLONG>(1, g_toastUntil - now), nullptr);
+        } else {
+            g_toastText.clear();
+        }
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+
+static void uiAnimTick() {
+    if (!g_animationsEnabled || g_running) {
+        kickUiAnimation();
+        return;
+    }
+    ULONGLONG now = GetTickCount64();
+    float dt = (float)(now - g_uiAnimLastTick) / 1000.0f;
+    if (dt <= 0.0005f) dt = 0.015f;
+    if (dt > 0.05f) dt = 0.05f;
+    g_uiAnimLastTick = now;
+    bool animating = false;
+    const float kh = 1.0f - (float)std::exp(-dt / 0.11f);
+    const float kp = 1.0f - (float)std::exp(-dt / 0.055f);
+    for (int id = BTN_START; id <= BTN_OPEN; ++id) {
+        float th = buttonHotTarget(id);
+        float tp = buttonPressTarget(id);
+        g_btnHotAnim[id] += (th - g_btnHotAnim[id]) * kh;
+        g_btnPressAnim[id] += (tp - g_btnPressAnim[id]) * kp;
+        if (std::fabs(th - g_btnHotAnim[id]) < 0.004f) g_btnHotAnim[id] = th; else animating = true;
+        if (std::fabs(tp - g_btnPressAnim[id]) < 0.004f) g_btnPressAnim[id] = tp; else animating = true;
+    }
+    if (!g_toastText.empty()) {
+        ULONGLONG endAll = g_toastUntil + (ULONGLONG)kToastFadeMs + 30;
+        if (now < endAll) animating = true;
+        else g_toastText.clear();
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+    if (!animating) {
+        KillTimer(g_main, 2);
+        g_uiAnimTimerOn = false;
+    }
+}
+
 static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool primary, bool quiet = false) {
     bool enabled = isButtonEnabled(id);
     bool hot = enabled && g_hotButton == id;
     bool pressed = enabled && g_pressedButton == id;
+    int slot = buttonSlot(id);
+    float h = g_animationsEnabled ? g_btnHotAnim[slot] : (hot ? 1.0f : 0.0f);
+    float p = g_animationsEnabled ? g_btnPressAnim[slot] : ((pressed && hot) ? 1.0f : 0.0f);
+    if (!enabled) { h = 0.0f; p = 0.0f; }
     COLORREF fill, border, fg;
     if (!enabled) {
         if (quiet) {
-            fill = C_BG;
-            border = C_BG;
-            fg = RGB(82, 96, 116);
+            fill = RGB(12, 18, 26);
+            border = RGB(21, 31, 44);
+            fg = RGB(94, 110, 132);
         } else {
             fill = RGB(16, 23, 32);
             border = RGB(26, 36, 49);
-            fg = RGB(104, 122, 146);
+            fg = RGB(108, 126, 150);
         }
     } else if (primary) {
-        fill = pressed ? C_ACCENT_PRESS : (hot ? C_ACCENT_HOT : C_ACCENT);
+        fill = mixColor(mixColor(C_ACCENT, C_ACCENT_HOT, h), C_ACCENT_PRESS, p);
         border = fill;
         fg = RGB(255, 255, 255);
     } else if (id == BTN_STOP) {
-        fill = pressed ? RGB(58, 29, 33) : (hot ? RGB(48, 25, 28) : RGB(35, 20, 23));
-        border = g_running ? RGB(122, 48, 52) : RGB(42, 54, 69);
-        fg = g_running ? RGB(255, 156, 148) : C_TEXT;
+        fill = mixColor(mixColor(RGB(35, 20, 23), RGB(48, 25, 29), h), RGB(60, 29, 34), p);
+        border = mixColor(g_running ? RGB(122, 48, 52) : RGB(42, 54, 69),
+                          g_running ? RGB(168, 68, 72) : RGB(58, 78, 102), h);
+        fg = g_running ? mixColor(RGB(255, 156, 148), RGB(255, 198, 192), p * 0.6f) : C_TEXT;
     } else if (quiet) {
-        if (pressed) {
-            fill = RGB(13, 21, 32);
-            border = RGB(38, 55, 78);
-            fg = C_TEXT;
-        } else if (hot) {
-            fill = RGB(19, 30, 44);
-            border = RGB(42, 61, 85);
-            fg = C_TEXT;
-        } else {
-            fill = C_BG;
-            border = C_BG;
-            fg = RGB(154, 170, 191);
-        }
+        fill = mixColor(mixColor(RGB(12, 19, 28), RGB(18, 29, 43), h), RGB(11, 18, 27), p);
+        border = mixColor(mixColor(RGB(25, 38, 54), RGB(50, 74, 102), h), RGB(38, 56, 80), p);
+        fg = mixColor(RGB(170, 186, 207), C_TEXT, std::max(h, p));
     } else {
-        fill = pressed ? RGB(20, 30, 42) : (hot ? RGB(24, 36, 50) : RGB(16, 24, 34));
-        border = hot ? RGB(58, 78, 102) : RGB(35, 48, 64);
+        fill = mixColor(mixColor(RGB(16, 24, 34), RGB(24, 36, 50), h), RGB(20, 30, 42), p);
+        border = mixColor(RGB(35, 48, 64), RGB(58, 78, 102), h);
         fg = C_TEXT;
     }
     fillRound(dc, r, S(10), fill, border);
 
-    // Keyboard focus ring: visible only when the user navigates with Tab.
+    // Keyboard focus ring: a high-contrast inner ring plus a soft accent halo, only when Tab is used.
     if (enabled && g_showFocus && g_focusButton == id) {
+        int haloGrow = S(5);
+        RECT halo = {r.left - haloGrow, r.top - haloGrow, r.right + haloGrow, r.bottom + haloGrow};
+        strokeRound(dc, halo, S(15), RGB(48, 94, 158), (float)std::max(1, S(1)));
         int grow = S(3);
         RECT ring = {r.left - grow, r.top - grow, r.right + grow, r.bottom + grow};
-        strokeRound(dc, ring, S(12), RGB(230, 240, 250), (float)std::max(1, S(2)));
+        strokeRound(dc, ring, S(12), RGB(238, 246, 255), (float)std::max(1, S(2)));
     }
 
-    // Center icon + label together.
+    // Center icon + label together; the pair settles down 1px while pressed (pointer-down feedback).
+    int pressDy = (int)(S(1) * p + 0.5f);
     HGDIOBJ oldF = SelectObject(dc, g_fontButton);
     SIZE ts = {};
     GetTextExtentPoint32W(dc, text, (int)wcslen(text), &ts);
@@ -2542,7 +2689,7 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     int gap = S(8);
     int totalW = iconW + gap + ts.cx;
     int startX = r.left + ((r.right - r.left) - totalW) / 2;
-    int cy = (r.top + r.bottom) / 2;
+    int cy = (r.top + r.bottom) / 2 + pressDy;
     int ix = startX;
     HPEN iconPen = CreatePen(PS_SOLID, std::max(1, S(2)), fg);
     HBRUSH iconBrush = CreateSolidBrush(fg);
@@ -2578,7 +2725,7 @@ static void drawButton(HDC dc, const RECT& r, const wchar_t* text, int id, bool 
     DeleteObject(iconPen);
     DeleteObject(iconBrush);
 
-    RECT tr = {startX + iconW + gap, r.top, r.right - S(8), r.bottom};
+    RECT tr = {startX + iconW + gap, r.top + pressDy, r.right - S(8), r.bottom + pressDy};
     drawTextIn(dc, text, tr, fg, g_fontButton, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -2604,6 +2751,11 @@ static void paintFpsSparkline(HDC dc, const RECT& plot) {
         drawTextIn(dc, L"开始测试后显示帧率走势", hint, C_DIM, g_fontStatLabel,
                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
+    }
+    // Two faint reference lines give the FPS trace an instrument-grid rhythm without noise.
+    for (int k = 1; k <= 2; ++k) {
+        int gy = plot.top + (plot.bottom - plot.top) * k / 3;
+        fillHairline(dc, plot.left, gy, plot.right, gy + baseH, RGB(19, 29, 42));
     }
     float maxV = 0.01f;
     for (int i = 0; i < g_fpsHistCount; ++i) maxV = std::max(maxV, g_fpsHist[i]);
@@ -2633,6 +2785,9 @@ static void paintFpsSparkline(HDC dc, const RECT& plot) {
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     g.DrawLines(&pen, pts, g_fpsHistCount);
     float r = std::max(2.0f, S(3) * 0.75f);
+    Gdiplus::SolidBrush halo(Gdiplus::Color(58, 121, 192, 255));
+    float hr = r * 2.3f;
+    g.FillEllipse(&halo, pts[g_fpsHistCount - 1].X - hr, pts[g_fpsHistCount - 1].Y - hr, hr * 2, hr * 2);
     Gdiplus::SolidBrush dot(Gdiplus::Color(255, 238, 247, 255));
     g.FillEllipse(&dot, pts[g_fpsHistCount - 1].X - r, pts[g_fpsHistCount - 1].Y - r, r * 2, r * 2);
 }
@@ -2711,7 +2866,15 @@ static void paintStatsCard(HDC dc) {
         int sparkTop = g_statsCard.top + S(146);
         RECT slR = {left, sparkTop, right, sparkTop + S(17)};
         drawTextIn(dc, L"帧率走势", slR, C_MUTED, g_fontStatLabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawTextIn(dc, L"近 60 秒", slR, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        if (g_fpsHistCount >= 2) {
+            float peak = 0.0f;
+            for (int i = 0; i < g_fpsHistCount; ++i) peak = std::max(peak, g_fpsHist[i]);
+            wchar_t peakText[48];
+            swprintf_s(peakText, L"峰值 %.1f FPS", peak);
+            drawTextIn(dc, peakText, slR, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            drawTextIn(dc, L"近 60 秒", slR, C_DIM, g_fontStatLabel, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
         RECT plot = {left, sparkTop + S(18), right, g_statsCard.bottom - S(10)};
         paintFpsSparkline(dc, plot);
         return;
@@ -2765,7 +2928,9 @@ static void paintLogCard(HDC dc) {
     RECT titleR = {g_logCard.left + pad, g_logCard.top + S(8), g_logCard.left + pad + S(112), g_logCard.top + S(34)};
     drawTextIn(dc, L"运行日志", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT metaR = {titleR.right + S(8), g_logCard.top + S(8), g_logCard.right - pad, g_logCard.top + S(34)};
-    drawTextIn(dc, L"实时写入 .log · Ctrl+C 复制", metaR, C_MUTED, g_fontSmall,
+    bool pausedFollow = !g_allLog.empty() && !g_logFollow;
+    drawTextIn(dc, pausedFollow ? L"已暂停跟随 · 滚到底恢复" : L"实时写入 .log · Ctrl+C 复制",
+               metaR, pausedFollow ? C_AMBER : C_MUTED, g_fontSmall,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int lineY = g_logCard.top + S(39);
     fillHairline(dc, g_logCard.left + pad, lineY, g_logCard.right - pad, lineY + std::max(1, S(1)),
@@ -2902,6 +3067,11 @@ static void paintTaskStrip(HDC dc) {
             fill = RGB(28, 17, 17); border = RGB(92, 42, 40); fg = RGB(242, 184, 178); sub = RGB(184, 122, 112);
         }
         fillRound(dc, r, S(8), fill, border);
+        if (active) {
+            int hg = S(2);
+            RECT halo = {r.left - hg, r.top - hg, r.right + hg, r.bottom + hg};
+            strokeRound(dc, halo, S(10), RGB(30, 69, 108), (float)std::max(1, S(1)));
+        }
 
         int d0 = S(16);
         int ix = r.left + S(8);
@@ -3047,21 +3217,60 @@ static void paintMain(HDC target, int w, int h) {
     drawTextIn(dc, L"实时渲染预览", capR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT infoR = {capR.right + S(8), g_canvasCard.top + S(8),
                   g_canvasCard.right - S(16), g_canvasCard.top + S(38)};
-    wchar_t info[128];
+    wchar_t info[160];
     if (g_d3dOk) {
-        if (g_running && (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS)) {
-            swprintf_s(info, L"3D 场景 %u 实例 · 输出 %ux%u", k3dInstances, g_backW, g_backH);
-        } else if (g_running && g_curKind == TK_ADAPTIVE) {
-            swprintf_s(info, L"3D 变载 %d 实例 · 输出 %ux%u", g_adaptInstances, g_backW, g_backH);
-        } else if (g_running && g_curKind == TK_CAPS) {
-            swprintf_s(info, L"驱动体检 PASS %d · FAIL %d · 输出 %ux%u", g_compatPass, g_compatFail, g_backW, g_backH);
-        } else if (g_running && (g_curKind == TK_FUR || g_curKind == TK_SUSTAINED)) {
-            swprintf_s(info, L"毛绒圆环 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
-        } else if (g_running && g_curKind == TK_VRAM) {
-            swprintf_s(info, L"显存校验 1024×1024 · 输出 %ux%u", g_backW, g_backH);
+        if (!g_running) {
+            if (g_testCompleted) swprintf_s(info, L"测试完成 · 预览输出 %ux%u", g_backW, g_backH);
+            else if (g_backW > 0) swprintf_s(info, L"就绪 · 预览输出 %ux%u", g_backW, g_backH);
+            else swprintf_s(info, L"就绪");
         } else {
-            swprintf_s(info, L"%d 次迭代 · 渲染区 %ux%u · 输出 %ux%u",
-                       g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+            switch (g_curKind) {
+                case TK_CAPS:
+                    swprintf_s(info, L"驱动体检 PASS %d · FAIL %d", g_compatPass, g_compatFail);
+                    break;
+                case TK_CLEAR:
+                    swprintf_s(info, L"呈现检查 · Present(0,0)");
+                    break;
+                case TK_SCENE3D:
+                case TK_LOOPS:
+                    swprintf_s(info, L"3D 场景 %u 实例 · 输出 %ux%u", k3dInstances, g_backW, g_backH);
+                    break;
+                case TK_ADAPTIVE:
+                    swprintf_s(info, L"3D 变载 %d 实例 · 输出 %ux%u", g_adaptInstances, g_backW, g_backH);
+                    break;
+                case TK_FUR:
+                case TK_SUSTAINED:
+                    swprintf_s(info, L"毛绒圆环 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_VRAM:
+                    swprintf_s(info, L"显存校验 1024×1024 · 输出 %ux%u", g_backW, g_backH);
+                    break;
+                case TK_SCALING:
+                    swprintf_s(info, L"缩放切换 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_RAYMARCH:
+                    swprintf_s(info, L"光线步进 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_OCEAN:
+                    swprintf_s(info, L"海洋渲染 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_MANDELBULB:
+                    swprintf_s(info, L"分形灯泡 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_NEBULA:
+                    swprintf_s(info, L"深空星云 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_SPACE:
+                    swprintf_s(info, L"太空行星 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                case TK_CITY:
+                    swprintf_s(info, L"霓虹城市 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+                default:
+                    swprintf_s(info, L"%d 次迭代 · 渲染区 %ux%u · 输出 %ux%u",
+                               g_iterations, g_renderW, g_renderH, g_backW, g_backH);
+                    break;
+            }
         }
     } else {
         swprintf_s(info, L"等待 D3D11 初始化");
@@ -3077,40 +3286,72 @@ static void paintMain(HDC target, int w, int h) {
     drawButton(dc, g_rectCopy, L"复制日志", BTN_COPY, false, true);
     drawButton(dc, g_rectOpen, L"打开目录", BTN_OPEN, false, true);
 
-    fillRound(dc, g_statusRect, S(10), RGB(15, 22, 31), C_CARD_BORDER);
     {
-        HBRUSH db = CreateSolidBrush(statusColor());
-        HGDIOBJ od = SelectObject(dc, db);
-        HGDIOBJ odp = SelectObject(dc, GetStockObject(NULL_PEN));
+        COLORREF sc = statusColor();
+        fillRound(dc, g_statusRect, S(10), mixColor(C_CARD, sc, 0.10f), mixColor(C_CARD_BORDER, sc, 0.32f));
         int cy = (g_statusRect.top + g_statusRect.bottom) / 2;
-        int cx = g_statusRect.left + S(14);
-        Ellipse(dc, cx, cy - S(4), cx + S(8), cy + S(4));
-        SelectObject(dc, odp);
-        SelectObject(dc, od);
-        DeleteObject(db);
+        int cx = g_statusRect.left + S(16);
+        {
+            HPEN haloPen = CreatePen(PS_SOLID, 1, mixColor(C_CARD, sc, 0.42f));
+            HGDIOBJ oldHP = SelectObject(dc, haloPen);
+            HGDIOBJ oldHB = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            Ellipse(dc, cx - S(8), cy - S(8), cx + S(8), cy + S(8));
+            SelectObject(dc, oldHB);
+            SelectObject(dc, oldHP);
+            DeleteObject(haloPen);
+        }
+        {
+            HBRUSH db = CreateSolidBrush(sc);
+            HGDIOBJ od = SelectObject(dc, db);
+            HGDIOBJ odp = SelectObject(dc, GetStockObject(NULL_PEN));
+            Ellipse(dc, cx - S(4), cy - S(4), cx + S(4), cy + S(4));
+            SelectObject(dc, odp);
+            SelectObject(dc, od);
+            DeleteObject(db);
+        }
         RECT hintR = {g_statusRect.right - S(78), g_statusRect.top, g_statusRect.right - S(12), g_statusRect.bottom};
         drawTextIn(dc, L"空格 启停", hintR, C_DIM, g_fontSmall,
                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        RECT sr = {g_statusRect.left + S(28), g_statusRect.top, hintR.left - S(6), g_statusRect.bottom};
+        RECT sr = {g_statusRect.left + S(30), g_statusRect.top, hintR.left - S(6), g_statusRect.bottom};
         drawTextIn(dc, g_statusText, sr, C_TEXT, g_fontSmall,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     paintLogCard(dc);
 
-    // Toast
-    if (!g_toastText.empty() && GetTickCount64() < g_toastUntil) {
-        HGDIOBJ old = SelectObject(dc, g_fontSmall);
-        SIZE ts2 = {};
-        GetTextExtentPoint32W(dc, g_toastText.c_str(), (int)g_toastText.size(), &ts2);
-        SelectObject(dc, old);
-        int tw = ts2.cx + S(28);
-        int th = S(32);
-        int tx = (w - tw) / 2;
-        int ty = h - S(28) - th;
-        RECT tr = {tx, ty, tx + tw, ty + th};
-        fillRound(dc, tr, S(16), RGB(28, 42, 60), RGB(56, 82, 116));
-        drawTextIn(dc, g_toastText, tr, C_TEXT, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Toast: rises and fades in, holds, then eases out. Snaps to static during a benchmark run
+    // (or with reduced motion) so the toast never keeps a fast paint loop alive.
+    if (!g_toastText.empty()) {
+        ULONGLONG now = GetTickCount64();
+        bool animateToast = g_animationsEnabled && !g_running;
+        ULONGLONG endAll = g_toastUntil + (animateToast ? (ULONGLONG)kToastFadeMs : 0);
+        if (now < endAll) {
+            float alpha = 1.0f;
+            float rise = 0.0f;
+            if (animateToast) {
+                float inT = (float)(now - g_toastStart) / (float)kToastFadeMs;
+                float outT = (float)(endAll - now) / (float)kToastFadeMs;
+                inT = std::max(0.0f, std::min(1.0f, inT));
+                outT = std::max(0.0f, std::min(1.0f, outT));
+                alpha = easeOutCubic(std::min(inT, outT));
+                rise = S(5) * (1.0f - easeOutCubic(inT)) + S(3) * (1.0f - easeOutCubic(outT));
+            }
+            if (alpha > 0.01f) {
+                HGDIOBJ old = SelectObject(dc, g_fontSmall);
+                SIZE ts2 = {};
+                GetTextExtentPoint32W(dc, g_toastText.c_str(), (int)g_toastText.size(), &ts2);
+                SelectObject(dc, old);
+                int tw = std::min((int)ts2.cx + S(30), w - S(32));
+                int th = S(32);
+                int tx = (w - tw) / 2;
+                int ty = h - S(28) - th + (int)rise;
+                RECT tr = {tx, ty, tx + tw, ty + th};
+                fillRoundAlpha(dc, tr, S(16), RGB(27, 41, 59), (int)(238 * alpha),
+                               RGB(64, 94, 132), (int)(230 * alpha));
+                drawTextIn(dc, g_toastText, tr, mixColor(C_CARD, C_TEXT, alpha), g_fontSmall,
+                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+        }
     }
 
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
@@ -3155,7 +3396,17 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
         DeleteObject(brPen);
     }
 
-    bool failed = g_initAttempted && !g_d3dOk;
+    bool failedInit = g_initAttempted && !g_d3dOk;
+    int done = 0, total = 0;
+    double frac = 0.0;
+    taskProgress(done, total, frac);
+    bool anyTouched = false;
+    for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].touched) anyTouched = true;
+    bool testPassed = g_d3dOk && g_testCompleted;
+    bool testFailed = g_d3dOk && !g_running && !g_testCompleted && anyTouched && done >= total;
+    bool testAborted = g_d3dOk && !g_running && !g_testCompleted && anyTouched && done < total;
+
+    COLORREF stateAc = (failedInit || testFailed) ? C_RED : testPassed ? C_GREEN : testAborted ? C_AMBER : C_BLUE;
     int cx = rc.left + w / 2;
     int cy = rc.top + h / 2;
     int ringD = S(72);
@@ -3163,8 +3414,39 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
     int startY = cy - blockH / 2;
     RECT ring = {cx - ringD / 2, startY, cx + ringD / 2, startY + ringD};
     RECT outer = {ring.left - S(8), ring.top - S(8), ring.right + S(8), ring.bottom + S(8)};
-    strokeRound(dc, outer, ringD / 2 + S(8), RGB(23, 42, 62), (float)std::max(1, S(1)));
-    if (!failed) {
+    strokeRound(dc, outer, ringD / 2 + S(8), mixColor(RGB(10, 16, 24), stateAc, 0.38f), (float)std::max(1, S(1)));
+    if (failedInit || testFailed) {
+        fillRound(dc, ring, ringD / 2, RGB(35, 16, 19), RGB(122, 48, 52));
+        RECT bar = {cx - S(3), startY + S(17), cx + S(3), startY + S(40)};
+        fillRound(dc, bar, S(3), C_RED, C_RED);
+        HBRUSH db = CreateSolidBrush(C_RED);
+        HGDIOBJ od = SelectObject(dc, db);
+        HGDIOBJ odp = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, cx - S(4), startY + S(45), cx + S(4), startY + S(53));
+        SelectObject(dc, odp);
+        SelectObject(dc, od);
+        DeleteObject(db);
+    } else if (testPassed) {
+        fillRound(dc, ring, ringD / 2, RGB(12, 30, 22), RGB(42, 104, 64));
+        Gdiplus::Graphics ig(dc);
+        ig.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        ig.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::Pen ck(Gdiplus::Color(255, 126, 231, 135), std::max(2.0f, (float)S(4)));
+        ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        ck.SetLineJoin(Gdiplus::LineJoinRound);
+        Gdiplus::PointF pts[3] = {
+            Gdiplus::PointF((float)(cx - S(14)), (float)(startY + ringD / 2)),
+            Gdiplus::PointF((float)(cx - S(4)), (float)(startY + ringD / 2 + S(10))),
+            Gdiplus::PointF((float)(cx + S(16)), (float)(startY + ringD / 2 - S(12)))
+        };
+        ig.DrawLines(&ck, pts, 3);
+    } else if (testAborted) {
+        fillRound(dc, ring, ringD / 2, RGB(34, 27, 15), RGB(112, 82, 34));
+        RECT b1 = {cx - S(9), startY + S(22), cx - S(3), startY + S(50)};
+        RECT b2 = {cx + S(3), startY + S(22), cx + S(9), startY + S(50)};
+        fillRound(dc, b1, S(3), C_AMBER, C_AMBER);
+        fillRound(dc, b2, S(3), C_AMBER, C_AMBER);
+    } else {
         fillRound(dc, ring, ringD / 2, RGB(12, 23, 37), RGB(46, 80, 112));
         int tcx = cx + S(2);
         int tcy = startY + ringD / 2;
@@ -3184,53 +3466,35 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
         SelectObject(dc, ob);
         SelectObject(dc, op);
         DeleteObject(tb);
-    } else {
-        fillRound(dc, ring, ringD / 2, RGB(35, 16, 19), RGB(122, 48, 52));
-        RECT bar = {cx - S(3), startY + S(17), cx + S(3), startY + S(40)};
-        fillRound(dc, bar, S(3), C_RED, C_RED);
-        HBRUSH db = CreateSolidBrush(C_RED);
-        HGDIOBJ od = SelectObject(dc, db);
-        HGDIOBJ odp = SelectObject(dc, GetStockObject(NULL_PEN));
-        Ellipse(dc, cx - S(4), startY + S(45), cx + S(4), startY + S(53));
-        SelectObject(dc, odp);
-        SelectObject(dc, od);
-        DeleteObject(db);
     }
 
     RECT t1 = {rc.left, startY + ringD + S(16), rc.right, startY + ringD + S(40)};
     RECT t2 = {rc.left, startY + ringD + S(48), rc.right, startY + ringD + S(66)};
-    if (failed) {
+    if (failedInit) {
         drawTextIn(dc, L"D3D11 初始化失败", t1, C_RED, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         drawTextIn(dc, L"请查看右侧运行日志中的 [d3d] 错误信息", t2, C_MUTED, g_fontSmall,
                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    } else {
-        int done = 0, total = 0;
-        double frac = 0.0;
-        taskProgress(done, total, frac);
-        bool anyTouched = false;
-        for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].touched) anyTouched = true;
-        if (g_testCompleted) {
-            wchar_t subText[96];
-            swprintf_s(subText, L"%d 项任务全部通过 · 点击「开始测试」重新运行", kTestTaskCount);
-            drawTextIn(dc, L"压力测试通过", t1, C_GREEN, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        } else if (anyTouched && !g_running) {
-            wchar_t subText[128];
-            if (done >= total) {
-                swprintf_s(subText, L"通过 %d/%d 项 · 点击「开始测试」重新运行", g_testPassed, total);
-                drawTextIn(dc, L"压力测试未通过", t1, C_RED, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            } else {
-                swprintf_s(subText, L"已完成 %d/%d 项 · 点击「开始测试」重新运行", done, total);
-                drawTextIn(dc, L"压力测试已中止", t1, C_AMBER, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
-            drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (testPassed) {
+        wchar_t subText[96];
+        swprintf_s(subText, L"%d 项任务全部通过 · 点击「开始测试」重新运行", kTestTaskCount);
+        drawTextIn(dc, L"压力测试通过", t1, C_GREEN, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else if (testFailed || testAborted) {
+        wchar_t subText[128];
+        if (testFailed) {
+            swprintf_s(subText, L"通过 %d/%d 项 · 点击「开始测试」重新运行", g_testPassed, total);
+            drawTextIn(dc, L"压力测试未通过", t1, C_RED, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
-            wchar_t subText[128];
-            drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            swprintf_s(subText, L"点击「开始测试」运行 %d 项任务（驱动体检 + 真 3D 压力 + 6 个第三方场景），约 %d 秒后自动停止", kTestTaskCount, totalTaskSeconds());
-            drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall,
-                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            swprintf_s(subText, L"已完成 %d/%d 项 · 点击「开始测试」重新运行", done, total);
+            drawTextIn(dc, L"压力测试已中止", t1, C_AMBER, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
+        drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        wchar_t subText[128];
+        drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        swprintf_s(subText, L"点击「开始测试」运行 %d 项任务（驱动体检 + 真 3D 压力 + 6 个第三方场景），约 %d 秒后自动停止", kTestTaskCount, totalTaskSeconds());
+        drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall,
+                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     // Viewport footer readout.
@@ -3447,7 +3711,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             if (id != BTN_NONE && !isButtonEnabled(id)) id = BTN_NONE;
             if (id != g_hotButton) {
                 g_hotButton = id;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                kickUiAnimation();
             }
             if (!g_trackingMouse) {
                 TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
@@ -3460,7 +3724,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             g_trackingMouse = false;
             if (g_hotButton != BTN_NONE) {
                 g_hotButton = BTN_NONE;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                kickUiAnimation();
             }
             return 0;
         case WM_LBUTTONDOWN: {
@@ -3474,9 +3738,10 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             int id = hitButton(x, y);
             if (id != BTN_NONE && isButtonEnabled(id)) {
                 g_pressedButton = id;
+                g_hotButton = id;
                 SetFocus(hwnd);
                 SetCapture(hwnd);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                kickUiAnimation();
             }
             return 0;
         }
@@ -3489,11 +3754,14 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 g_pressedButton = BTN_NONE;
                 int id = hitButton(x, y);
                 if (id == was && isButtonEnabled(id)) activateButton(id);
-                else InvalidateRect(hwnd, nullptr, FALSE);
+                kickUiAnimation();
             }
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            POINT pt = {(short)LOWORD(lParam), (short)HIWORD(lParam)};
+            ScreenToClient(hwnd, &pt);
+            if (!PtInRect(&g_logCard, pt)) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             int maxScroll = std::max(0, g_logContentH - g_logViewH);
             int step = S(44) * delta / WHEEL_DELTA;
@@ -3522,12 +3790,27 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_TIMER:
             if (wParam == 1) {
                 if (GetTickCount64() >= g_toastUntil) {
-                    g_toastText.clear();
+                    if (!g_toastText.empty()) {
+                        g_toastText.clear();
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
                     KillTimer(hwnd, 1);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else if (wParam == 2) {
+                uiAnimTick();
+            }
+            return 0;
+        case WM_SETTINGCHANGE: {
+            BOOL animOn = TRUE;
+            if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animOn, 0)) {
+                bool enabled = animOn != FALSE;
+                if (enabled != g_animationsEnabled) {
+                    g_animationsEnabled = enabled;
+                    kickUiAnimation();
                 }
             }
             return 0;
+        }
         case WM_DPICHANGED: {
             g_scale = (float)HIWORD(wParam) / 96.0f;
             recreateFonts();
@@ -3552,6 +3835,9 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
         case WM_DESTROY:
+            KillTimer(hwnd, 1);
+            KillTimer(hwnd, 2);
+            g_uiAnimTimerOn = false;
             g_running = false;
             cleanupD3D();
             closeLogFile();
@@ -3612,6 +3898,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     }
     if (g_scale < 1.0f) g_scale = 1.0f;
     if (g_scale > 3.0f) g_scale = 3.0f;
+    BOOL animOn = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animOn, 0)) {
+        g_animationsEnabled = animOn != FALSE;
+    }
     recreateFonts();
 
     HICON iconBig = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
@@ -3647,7 +3937,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.0",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.1",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -3673,7 +3963,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.0 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.1 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

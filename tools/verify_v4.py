@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.0 (self-developed GUI + 6 ported scenes)."""
+"""Static acceptance checks for A825GpuSelfTest v4.1 (self-developed GUI + 6 ported scenes + UI polish)."""
 import re
 import struct
 import sys
@@ -31,7 +31,29 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.0" in main, "main.cpp missing v4.0 window title/log")
+check("A825 GPU 渲染自测 v4.1" in main, "main.cpp missing v4.1 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.1)" in main, "main.cpp missing v4.1 start log")
+check('"FileVersion", "4.1.0.0"' in text("app.rc"), "app.rc FileVersion is not 4.1.0.0")
+
+# v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
+for token, msg in [
+    ("g_animationsEnabled", "main.cpp missing animation preference flag"),
+    ("SPI_GETCLIENTAREAANIMATION", "main.cpp missing reduced-motion query"),
+    ("WM_SETTINGCHANGE", "main.cpp missing runtime settings change handler"),
+    ("settleUiAnimationsForRun()", "main.cpp missing benchmark-safe animation settle"),
+    ("SetTimer(g_main, 2, 15, nullptr)", "main.cpp missing lightweight UI easing timer"),
+    ("fillRoundAlpha", "main.cpp missing alpha toast helper"),
+    ("mixColor", "main.cpp missing color interpolation helper"),
+    ("Gdiplus::LineCapRound", "main.cpp missing rounded pass check mark"),
+    ("已暂停跟随 · 滚到底恢复", "main.cpp missing log follow-pause state"),
+    ("峰值 %.1f FPS", "main.cpp missing FPS peak readout"),
+    ("testAborted", "main.cpp missing abort idle state icon"),
+    ("PtInRect(&g_logCard, pt)", "main.cpp wheel scroll not limited to log card"),
+    ("L\"就绪 · 预览输出 %ux%u\"", "main.cpp missing idle viewport caption"),
+]:
+    check(token in main, msg)
+for scene in ["光线步进", "海洋渲染", "分形灯泡", "深空星云", "太空行星", "霓虹城市"]:
+    check(f'L"{scene} · 渲染区 %ux%u' in main, f"main.cpp viewport caption missing {scene}")
 for kind in ["TK_RAYMARCH", "TK_OCEAN", "TK_MANDELBULB", "TK_NEBULA", "TK_SPACE", "TK_CITY"]:
     check(kind in main, f"main.cpp missing TaskKind {kind}")
 for name in ["光线步进", "海洋渲染", "分形灯泡", "深空星云", "太空行星", "霓虹城市"]:
@@ -67,7 +89,8 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.0 summary incomplete")
+check("v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.1 summary incomplete")
+check("SPI_GETCLIENTAREAANIMATION" in readme, "README missing reduced-motion / benchmark guard note")
 check("AIO-Graphics-Test" in readme and "Apache-2.0" in readme, "README missing third-party attribution")
 check("AIO-Graphics-Test" in notices and "Apache License" in license_aio, "notices/LICENSE-AIO incomplete")
 for entry in ["PSRaymarch", "PSOcean", "PSMandelbulb", "PSNebula", "PSSpace", "PSCity"]:
@@ -114,4 +137,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.0 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.1 source checks passed")

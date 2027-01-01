@@ -39,7 +39,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "3D pixel shader compile failed" }
           & $fxc.FullName /nologo /T cs_5_0 /E CSProbe /Fh src\shaders_cs_probe.h /Vn g_CSProbeShader src\shaders.hlsl
           if ($LASTEXITCODE -ne 0) { throw "Compute probe shader compile failed" }
-          Get-Item src\shaders_vs.h, src\shaders_ps.h, src\shaders_ps_copy.h, src\shaders_ps_fur.h, src\shaders_ps_pattern.h, src\shaders_vs3d.h, src\shaders_ps3d.h, src\shaders_cs_probe.h | Select-Object Name, Length
+          & $fxc.FullName /nologo /T ps_5_0 /E PSRaymarch /Fh src\shaders_ps_raymarch.h /Vn g_PSRaymarchShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Raymarch scene pixel shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSOcean /Fh src\shaders_ps_ocean.h /Vn g_PSOceanShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Ocean scene pixel shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSMandelbulb /Fh src\shaders_ps_mandelbulb.h /Vn g_PSMandelbulbShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Mandelbulb scene pixel shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSNebula /Fh src\shaders_ps_nebula.h /Vn g_PSNebulaShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Nebula scene pixel shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSSpace /Fh src\shaders_ps_space.h /Vn g_PSSpaceShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Space scene pixel shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSCity /Fh src\shaders_ps_city.h /Vn g_PSCityShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "City scene pixel shader compile failed" }
+          Get-Item src\shaders_vs.h, src\shaders_ps.h, src\shaders_ps_copy.h, src\shaders_ps_fur.h, src\shaders_ps_pattern.h, src\shaders_vs3d.h, src\shaders_ps3d.h, src\shaders_cs_probe.h, src\shaders_ps_raymarch.h, src\shaders_ps_ocean.h, src\shaders_ps_mandelbulb.h, src\shaders_ps_nebula.h, src\shaders_ps_space.h, src\shaders_ps_city.h | Select-Object Name, Length
 
       - name: Configure and build ARM64 (MSVC x64_arm64 + Ninja)
         shell: pwsh
@@ -82,7 +94,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build\A825GpuSelfTest.exe dist\A825GpuSelfTest.exe
           Copy-Item README.md dist\README.md
-          Compress-Archive -Force -Path dist\A825GpuSelfTest.exe, dist\README.md -DestinationPath dist\A825GpuSelfTest-win-arm64.zip
+          Copy-Item THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md
+          Copy-Item LICENSE-AIO.txt dist\LICENSE-AIO.txt
+          Compress-Archive -Force -Path dist\A825GpuSelfTest.exe, dist\README.md, dist\THIRD_PARTY_NOTICES.md, dist\LICENSE-AIO.txt -DestinationPath dist\A825GpuSelfTest-win-arm64.zip
           $exeHash = (Get-FileHash dist\A825GpuSelfTest.exe -Algorithm SHA256).Hash.ToLower()
           $zipHash = (Get-FileHash dist\A825GpuSelfTest-win-arm64.zip -Algorithm SHA256).Hash.ToLower()
           "$zipHash  A825GpuSelfTest-win-arm64.zip" | Out-File dist\SHA256SUMS.txt -Encoding ascii

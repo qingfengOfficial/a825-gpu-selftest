@@ -31,6 +31,12 @@
 #include "shaders_vs3d.h"
 #include "shaders_ps3d.h"
 #include "shaders_cs_probe.h"
+#include "shaders_ps_raymarch.h"
+#include "shaders_ps_ocean.h"
+#include "shaders_ps_mandelbulb.h"
+#include "shaders_ps_nebula.h"
+#include "shaders_ps_space.h"
+#include "shaders_ps_city.h"
 
 #ifndef PROCESSOR_ARCHITECTURE_ARM64
 #define PROCESSOR_ARCHITECTURE_ARM64 12
@@ -73,7 +79,8 @@ enum ButtonId : int {
     BTN_OPEN = 4
 };
 
-// v3.2: market-style GPU stress suite + real 3D scene + comprehensive driver compatibility probe.
+// v4.0: self-developed Win32 GUI suite integrating six third-party 3D pixel-shader
+// scenes ported from AIO-Graphics-Test (Apache-2.0) alongside the v3.x market-style suite.
 enum TaskKind : int {
     TK_CAPS = 0,      // driver compatibility query: adapter/caps/formats/MSAA/compute/pipeline probes
     TK_CLEAR,         // clear + Present smoke check
@@ -83,7 +90,13 @@ enum TaskKind : int {
     TK_ADAPTIVE,      // OCCT-style variable load / transient switching
     TK_VRAM,          // VRAM write + read-back + pixel-accurate verification
     TK_SCALING,       // offscreen scale switching (50% <-> 100%)
-    TK_SUSTAINED      // sustained heavy fur load
+    TK_SUSTAINED,     // sustained heavy fur load
+    TK_RAYMARCH,      // v4.0 port: SDF raymarch scene (AIO-Graphics-Test)
+    TK_OCEAN,         // v4.0 port: ocean heightfield scene
+    TK_MANDELBULB,    // v4.0 port: power-8 fractal raymarch
+    TK_NEBULA,        // v4.0 port: volumetric emission/absorption nebula
+    TK_SPACE,         // v4.0 port: procedural planet + chrome reflections
+    TK_CITY           // v4.0 port: night city avenue + wet-road reflections
 };
 
 struct TestTaskDef {
@@ -106,8 +119,22 @@ static const TestTaskDef kTestTasks[] = {
     {L"缩放切换", L"离屏渲染区 100% ↔ 50% 切换 + PSCopy 拉伸",            TK_SCALING,  12, 1.0f, 3.0f,  true},
     {L"甜甜圈",   L"FurMark 式光线步进毛绒圆环单次烤机",                   TK_FUR,      0,  1.0f, 10.0f, false},
     {L"持续烤机", L"FurMark 式持续高负载烤机",                             TK_SUSTAINED,0,  1.0f, 10.0f, false},
+    {L"光线步进", L"三方场景移植：SDF 环面/球体光线步进 + 软阴影 + AO",     TK_RAYMARCH, 0,  1.0f, 8.0f,  false},
+    {L"海洋渲染", L"三方场景移植：海面高度场二分步进 + 菲涅尔反射 + 高光", TK_OCEAN,    0,  1.0f, 8.0f,  false},
+    {L"分形灯泡", L"三方场景移植：8 次幂 Mandelbulb 光线步进 + 轨道陷阱着色", TK_MANDELBULB, 0, 1.0f, 8.0f, false},
+    {L"深空星云", L"三方场景移植：体积发射/吸收星云 62 步 + 尘埃带 + 星点", TK_NEBULA,   0,  1.0f, 8.0f,  false},
+    {L"太空行星", L"三方场景移植：程序化行星/卫星 + 金属球反射 + 星空",     TK_SPACE,    0,  1.0f, 8.0f,  false},
+    {L"霓虹城市", L"三方场景移植：夜景城市 SDF + 亮窗霓虹 + 湿路反射 + 雨", TK_CITY,     0,  1.0f, 8.0f,  false},
 };
 static const int kTestTaskCount = (int)(sizeof(kTestTasks) / sizeof(kTestTasks[0]));
+
+static int totalTaskSeconds() {
+    int total = 0;
+    for (int i = 0; i < kTestTaskCount; ++i) total += (int)(kTestTasks[i].duration + 0.5f);
+    return total;
+}
+
+static const double kTotalGuardSeconds = 240.0;
 
 struct TaskResultInfo {
     bool touched;
@@ -229,6 +256,12 @@ static ID3D11PixelShader* g_ps = nullptr;
 static ID3D11PixelShader* g_psCopy = nullptr;
 static ID3D11PixelShader* g_psFur = nullptr;
 static ID3D11PixelShader* g_psPattern = nullptr;
+static ID3D11PixelShader* g_psRaymarch = nullptr;
+static ID3D11PixelShader* g_psOcean = nullptr;
+static ID3D11PixelShader* g_psMandelbulb = nullptr;
+static ID3D11PixelShader* g_psNebula = nullptr;
+static ID3D11PixelShader* g_psSpace = nullptr;
+static ID3D11PixelShader* g_psCity = nullptr;
 static ID3D11VertexShader* g_vs3d = nullptr;
 static ID3D11PixelShader* g_ps3d = nullptr;
 static ID3D11ComputeShader* g_csProbe = nullptr;
@@ -278,7 +311,7 @@ static bool g_fractalFirst = true;
 static bool g_testCompleted = false;
 static int g_testPassed = 0;
 static double g_testWallStart = 0.0;
-static TaskResultInfo g_taskResults[12];
+static TaskResultInfo g_taskResults[16];
 static int g_curKind = TK_CLEAR;
 static int g_loopIndex = 0;
 static int g_loopCount = 4;
@@ -759,6 +792,12 @@ static void cleanupD3D() {
     if (g_cb) { g_cb->Release(); g_cb = nullptr; }
     if (g_csProbe) { g_csProbe->Release(); g_csProbe = nullptr; }
     if (g_psPattern) { g_psPattern->Release(); g_psPattern = nullptr; }
+    if (g_psCity) { g_psCity->Release(); g_psCity = nullptr; }
+    if (g_psSpace) { g_psSpace->Release(); g_psSpace = nullptr; }
+    if (g_psNebula) { g_psNebula->Release(); g_psNebula = nullptr; }
+    if (g_psMandelbulb) { g_psMandelbulb->Release(); g_psMandelbulb = nullptr; }
+    if (g_psOcean) { g_psOcean->Release(); g_psOcean = nullptr; }
+    if (g_psRaymarch) { g_psRaymarch->Release(); g_psRaymarch = nullptr; }
     if (g_psFur) { g_psFur->Release(); g_psFur = nullptr; }
     if (g_psCopy) { g_psCopy->Release(); g_psCopy = nullptr; }
     if (g_ps) { g_ps->Release(); g_ps = nullptr; }
@@ -943,6 +982,42 @@ static bool initD3D(HWND hwnd) {
         cleanupD3D();
         return false;
     }
+    hr = g_device->CreatePixelShader(g_PSRaymarchShader, sizeof(g_PSRaymarchShader), nullptr, &g_psRaymarch);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSRaymarch) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
+    hr = g_device->CreatePixelShader(g_PSOceanShader, sizeof(g_PSOceanShader), nullptr, &g_psOcean);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSOcean) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
+    hr = g_device->CreatePixelShader(g_PSMandelbulbShader, sizeof(g_PSMandelbulbShader), nullptr, &g_psMandelbulb);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSMandelbulb) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
+    hr = g_device->CreatePixelShader(g_PSNebulaShader, sizeof(g_PSNebulaShader), nullptr, &g_psNebula);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSNebula) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
+    hr = g_device->CreatePixelShader(g_PSSpaceShader, sizeof(g_PSSpaceShader), nullptr, &g_psSpace);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSSpace) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
+    hr = g_device->CreatePixelShader(g_PSCityShader, sizeof(g_PSCityShader), nullptr, &g_psCity);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSCity) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
     hr = g_device->CreateComputeShader(g_CSProbeShader, sizeof(g_CSProbeShader), nullptr, &g_csProbe);
     if (FAILED(hr)) {
         // 不阻断启动：让“驱动体检”任务把 Compute 不可用记为 FAIL，其余压力任务仍可继续。
@@ -997,6 +1072,9 @@ static bool initD3D(HWND hwnd) {
     logf(L"[d3d] Shader 字节码: VS=%zu PS=%zu PSCopy=%zu PSFur=%zu PSPattern=%zu VS3D=%zu PS3D=%zu CSProbe=%zu bytes",
          sizeof(g_VSShader), sizeof(g_PSShader), sizeof(g_PSCopyShader), sizeof(g_PSFurShader), sizeof(g_PSPatternShader),
          sizeof(g_VS3DShader), sizeof(g_PS3DShader), sizeof(g_CSProbeShader));
+    logf(L"[d3d] v4.0 场景 Shader 字节码: Raymarch=%zu Ocean=%zu Mandelbulb=%zu Nebula=%zu Space=%zu City=%zu bytes",
+         sizeof(g_PSRaymarchShader), sizeof(g_PSOceanShader), sizeof(g_PSMandelbulbShader),
+         sizeof(g_PSNebulaShader), sizeof(g_PSSpaceShader), sizeof(g_PSCityShader));
     g_d3dOk = true;
     return true;
 }
@@ -1465,8 +1543,9 @@ static void runDriverCompatProbe() {
     bool msaaOk = probeMsaa4x(msaaDetail);
     compatRecord(msaaOk, false, std::wstring(L"4x MSAA（RGBA8 + D24S8 + Resolve）可选") + L": " + msaaDetail);
 
-    bool pipesOk = g_vs && g_ps && g_psCopy && g_psFur && g_psPattern && g_vs3d && g_ps3d && g_csProbe;
-    compatRecord(pipesOk, true, L"着色器阶段创建: 2D/Fur/Pattern/3D/Compute 着色器全部就绪");
+    bool pipesOk = g_vs && g_ps && g_psCopy && g_psFur && g_psPattern && g_vs3d && g_ps3d && g_csProbe &&
+                   g_psRaymarch && g_psOcean && g_psMandelbulb && g_psNebula && g_psSpace && g_psCity;
+    compatRecord(pipesOk, true, L"着色器阶段创建: 2D/Fur/Pattern/3D/Compute + 6 个第三方移植场景 PS 全部就绪");
     bool res3dOk = g_3dReady && g_vs3d && g_ps3d && g_il3d && g_vb3d && g_ib3d && g_inst3d &&
                    g_cb3d && g_dsv3d && g_rs3d;
     compatRecord(res3dOk, true, L"3D 几何管线资源: 环面 VB/IB/实例缓冲/D24S8 深度/输入布局/光栅状态");
@@ -1566,11 +1645,12 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v3.2) ===");
-    logf(L"[config] 模式=驱动适配性体检 + 市面主流压力测试组合 (D3D11能力查询/运行时探针 + 真3D场景 + FurMark式烤机 + 3DMark式循环稳定性 + OCCT式3D变载 + 显存校验) 任务数=%d 预计=63.0s 输出=%ux%u 同步=Present(0,0)",
-         kTestTaskCount, g_backW, g_backH);
-    logLine(L"[task] 计划: 1 驱动体检(能力查询+格式/MSAA/Compute/UAV探针，2s) → 2 呈现检查(2s) → 3 3D场景(真3D网格 64实例，12s) → 4 循环稳定(3D场景 4轮×3s，≥97%通过，12s) → 5 自适变载(OCCT式3D实例数，8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(FurMark式，10s) → 9 持续烤机(10s)");
-    logLine(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（120s 总时长保护）");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.0) ===");
+    logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
+         kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
+    logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
+    logf(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（%.0fs 总时长保护）", kTotalGuardSeconds);
+    logLine(L"[thirdparty] 任务 10–15 场景移植自 AIO-Graphics-Test v2.5.1 (Apache-2.0, Copyright 2026 The412Banner)，详见 THIRD_PARTY_NOTICES.md");
     flushLogFile();
     beginTask(0);
 }
@@ -1645,9 +1725,14 @@ static void beginTask(int idx) {
     swprintf_s(buf, L"运行中 · 任务 %d/%d %s", idx + 1, kTestTaskCount, d.name);
     updateHeader(buf);
     bool direct3D = (d.kind == TK_SCENE3D || d.kind == TK_LOOPS || d.kind == TK_ADAPTIVE);
+    bool portedScene = (d.kind == TK_RAYMARCH || d.kind == TK_OCEAN || d.kind == TK_MANDELBULB ||
+                        d.kind == TK_NEBULA || d.kind == TK_SPACE || d.kind == TK_CITY);
     if (direct3D) {
         logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (3D 直绘+深度缓冲)",
              idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
+    } else if (portedScene) {
+        logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，渲染区=%ux%u (第三方 3D 着色器场景，离屏渲染+防频闪拷贝)",
+             idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_renderW, g_renderH);
     } else if (d.kind == TK_CAPS) {
         logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (能力查询+运行时探针)",
              idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
@@ -1971,7 +2056,8 @@ static HRESULT render3DScene(double now, int instanceCount) {
 static void renderFrame() {
     if (!g_running) return;
     bool baseOk = g_d3dOk && g_device && g_context && g_swap && g_rtv &&
-                  g_offRtv && g_offSrv && g_psCopy && g_samp && g_psFur && g_psPattern;
+                  g_offRtv && g_offSrv && g_psCopy && g_samp && g_psFur && g_psPattern &&
+                  g_psRaymarch && g_psOcean && g_psMandelbulb && g_psNebula && g_psSpace && g_psCity;
     bool res3dOk = g_3dReady && g_vs3d && g_ps3d && g_il3d && g_vb3d && g_ib3d && g_inst3d &&
                    g_cb3d && g_dsv3d && g_rs3d;
     if (!baseOk || !res3dOk) {
@@ -1990,8 +2076,10 @@ static void renderFrame() {
 
     // Hard safety ceiling: a benchmark run can never be unbounded.
     double now = nowSec();
-    if (now - g_testStart > 120.0) {
-        logLine(L"[task] 触发总时长保护 (120s)，自动结束测试");
+    if (now - g_testStart > kTotalGuardSeconds) {
+        wchar_t guardBuf[96];
+        swprintf_s(guardBuf, L"[task] 触发总时长保护 (%.0fs)，自动结束测试", kTotalGuardSeconds);
+        logLine(guardBuf);
         finishAllTests(true, false);
         return;
     }
@@ -2123,6 +2211,14 @@ static void renderFrame() {
         FrameCB cbData;
         cbData.time = (float)(now - g_testStart);
         bool useFur = (g_curKind == TK_FUR || g_curKind == TK_SUSTAINED);
+        ID3D11PixelShader* stagePs = g_ps;
+        if (useFur) stagePs = g_psFur;
+        else if (g_curKind == TK_RAYMARCH) stagePs = g_psRaymarch;
+        else if (g_curKind == TK_OCEAN) stagePs = g_psOcean;
+        else if (g_curKind == TK_MANDELBULB) stagePs = g_psMandelbulb;
+        else if (g_curKind == TK_NEBULA) stagePs = g_psNebula;
+        else if (g_curKind == TK_SPACE) stagePs = g_psSpace;
+        else if (g_curKind == TK_CITY) stagePs = g_psCity;
         cbData.iterations = useFur ? 0.0f : (float)g_iterations;
         cbData.resX = (float)g_renderW;
         cbData.resY = (float)g_renderH;
@@ -2146,7 +2242,7 @@ static void renderFrame() {
         g_context->ClearRenderTargetView(g_offRtv, clearColor);
         g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         g_context->VSSetShader(g_vs, nullptr, 0);
-        g_context->PSSetShader(useFur ? g_psFur : g_ps, nullptr, 0);
+        g_context->PSSetShader(stagePs, nullptr, 0);
         g_context->PSSetConstantBuffers(0, 1, &g_cb);
         if (g_fractalFirst) logLine(L"[stage] 首帧: 提交离屏场景 Draw(3)…");
         g_context->Draw(3, 0);
@@ -2771,17 +2867,18 @@ static void paintTaskStrip(HDC dc) {
         swprintf_s(meta, L"已中止 · 完成 %d / %d", done, kTestTaskCount);
         metaColor = C_AMBER;
     } else {
-        swprintf_s(meta, L"共 %d 项 · 约 63 秒", kTestTaskCount);
+        swprintf_s(meta, L"共 %d 项 · 约 %d 秒", kTestTaskCount, totalTaskSeconds());
     }
     RECT metaR = {titleR.right, sr.top, sr.right - S(2), sr.top + S(20)};
     drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     const int cols = 5;
+    const int rows = (kTestTaskCount + cols - 1) / cols;
     const int gapX = S(8);
     const int gapY = S(6);
     int top = sr.top + S(25);
     int chipW = (sw - gapX * (cols - 1)) / cols;
-    int chipH = std::min(S(31), (int)(sr.bottom - top - gapY) / 2);
+    int chipH = std::min(S(31), (int)(sr.bottom - top - gapY * (rows - 1)) / rows);
     if (chipW < S(80) || chipH < S(18)) return;
 
     for (int i = 0; i < kTestTaskCount; ++i) {
@@ -3130,7 +3227,7 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
         } else {
             wchar_t subText[128];
             drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            swprintf_s(subText, L"点击「开始测试」运行 %d 项任务（驱动体检 + 真 3D 压力），约 63 秒后自动停止", kTestTaskCount);
+            swprintf_s(subText, L"点击「开始测试」运行 %d 项任务（驱动体检 + 真 3D 压力 + 6 个第三方场景），约 %d 秒后自动停止", kTestTaskCount, totalTaskSeconds());
             drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
@@ -3138,9 +3235,9 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
 
     // Viewport footer readout.
     if (h > S(220)) {
-        RECT footL = {rc.left + S(18), rc.bottom - S(30), rc.left + S(280), rc.bottom - S(12)};
-        wchar_t leftText[96];
-        swprintf_s(leftText, L"驱动体检 + 压力测试 %d 项 · 约 63 秒 · 渲染上限 %ux%u", kTestTaskCount, kMaxRenderW, kMaxRenderH);
+        RECT footL = {rc.left + S(18), rc.bottom - S(30), rc.left + S(330), rc.bottom - S(12)};
+        wchar_t leftText[160];
+        swprintf_s(leftText, L"驱动体检 + 压力测试 %d 项 · 约 %d 秒 · 渲染上限 %ux%u", kTestTaskCount, totalTaskSeconds(), kMaxRenderW, kMaxRenderH);
         drawTextIn(dc, leftText, footL, C_DIM, g_fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         RECT footR = {rc.right - S(240), rc.bottom - S(30), rc.right - S(18), rc.bottom - S(12)};
         drawTextIn(dc, L"D3D11 · BGRA8 · PRESENT(0,0)", footR, C_DIM, g_fontMono,
@@ -3162,7 +3259,7 @@ static void layoutControls(int w, int h) {
 
     g_canvasCard = {M, contentTop, canvasRight, contentBottom};
     int pad = S(10);
-    int taskStripH = S(108);
+    int taskStripH = S(138);
     g_taskStripRect = {g_canvasCard.left + S(12), g_canvasCard.bottom - taskStripH,
                        g_canvasCard.right - S(12), g_canvasCard.bottom - S(10)};
     g_renderRect = {g_canvasCard.left + pad, g_canvasCard.top + S(44),
@@ -3550,7 +3647,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v3.2",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.0",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -3576,7 +3673,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v3.2 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.0 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

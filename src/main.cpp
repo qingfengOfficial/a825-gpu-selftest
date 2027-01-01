@@ -589,6 +589,107 @@ static void closeLogFile() {
 }
 
 
+
+// ---------------- v4.14: CPU 占用采样（验证 GPU 满载时 CPU 是否真的空闲） ----------------
+struct CpuSample {
+    double wall = 0.0;
+    bool procOk = false;
+    bool threadOk = false;
+    bool sysOk = false;
+    ULONGLONG procTicks = 0;    // kernel+user, 100ns
+    ULONGLONG threadTicks = 0;  // kernel+user, 100ns
+    ULONGLONG sysIdle = 0;
+    ULONGLONG sysTotal = 0;     // kernel+user, 100ns（kernel 含 idle）
+};
+static CpuSample g_cpuPrev = {};
+static unsigned g_cpuCores = 1;
+static bool g_cpuReady = false;
+
+static ULONGLONG ftToU64(const FILETIME& ft) {
+    return ((ULONGLONG)ft.dwHighDateTime << 32) | (ULONGLONG)ft.dwLowDateTime;
+}
+
+static CpuSample sampleCpuNow() {
+    CpuSample s;
+    s.wall = nowSec();
+    FILETIME c, e, k, u;
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+        s.procOk = true;
+        s.procTicks = ftToU64(k) + ftToU64(u);
+    }
+    if (GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) {
+        s.threadOk = true;
+        s.threadTicks = ftToU64(k) + ftToU64(u);
+    }
+    FILETIME idle, kernel, user;
+    if (GetSystemTimes(&idle, &kernel, &user)) {
+        s.sysOk = true;
+        s.sysIdle = ftToU64(idle);
+        s.sysTotal = ftToU64(kernel) + ftToU64(user);
+    }
+    return s;
+}
+
+static void cpuSamplerInit() {
+    SYSTEM_INFO si = {};
+    GetSystemInfo(&si);
+    g_cpuCores = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    g_cpuPrev = sampleCpuNow();
+    g_cpuReady = true;
+    logf(L"[cpu] CPU 采样就绪: 逻辑核心=%u GetProcessTimes=%s GetThreadTimes=%s GetSystemTimes=%s",
+         g_cpuCores,
+         g_cpuPrev.procOk ? L"可用" : L"不可用",
+         g_cpuPrev.threadOk ? L"可用" : L"不可用",
+         g_cpuPrev.sysOk ? L"可用" : L"不可用");
+}
+
+static void resetCpuSampler() {
+    g_cpuPrev = sampleCpuNow();
+    g_cpuReady = true;
+}
+
+// 每秒写入 [cpu]：进程 CPU 毫秒/秒、按单核与全部逻辑核心折算的占用、当前主线程 CPU 毫秒/秒、
+// GetSystemTimes 推得的系统总占用。GPU 基准中主线程绝大部分时间阻塞在 Present/驱动等待，
+// 单核占用通常只有几个百分点（摊到多核后更低），用它和系统任务管理器交叉验证 CPU 是否真的空闲。
+static void logCpuUsage(const wchar_t* tag) {
+    if (!g_cpuReady) return;
+    CpuSample cur = sampleCpuNow();
+    double dt = cur.wall - g_cpuPrev.wall;
+    if (dt < 0.05) { g_cpuPrev = cur; return; }
+    double procMsPerSec = -1.0, oneCorePct = -1.0, allCorePct = -1.0;
+    double threadMsPerSec = -1.0, threadPct = -1.0, sysPct = -1.0;
+    if (cur.procOk && g_cpuPrev.procOk && cur.procTicks >= g_cpuPrev.procTicks) {
+        double ds = (double)(cur.procTicks - g_cpuPrev.procTicks) / 1e7;  // seconds of CPU time
+        procMsPerSec = ds * 1000.0 / dt;
+        oneCorePct = ds / dt * 100.0;
+        allCorePct = oneCorePct / (double)g_cpuCores;
+    }
+    if (cur.threadOk && g_cpuPrev.threadOk && cur.threadTicks >= g_cpuPrev.threadTicks) {
+        double ds = (double)(cur.threadTicks - g_cpuPrev.threadTicks) / 1e7;
+        threadMsPerSec = ds * 1000.0 / dt;
+        threadPct = ds / dt * 100.0;
+    }
+    if (cur.sysOk && g_cpuPrev.sysOk && cur.sysTotal > g_cpuPrev.sysTotal &&
+        cur.sysIdle >= g_cpuPrev.sysIdle) {
+        double dtot = (double)(cur.sysTotal - g_cpuPrev.sysTotal);
+        double didle = (double)(cur.sysIdle - g_cpuPrev.sysIdle);
+        double busy = dtot - didle;
+        if (busy < 0.0) busy = 0.0;
+        sysPct = busy / dtot * 100.0;
+    }
+    auto fmtInt = [](double v) -> std::wstring {
+        if (v < 0.0) return L"不可用";
+        wchar_t b[48];
+        swprintf_s(b, L"%.1f", v);
+        return b;
+    };
+    logf(L"[cpu] %s: 进程CPU=%s ms/s (单核≈%s%% / 全系统≈%s%%) 主线程=%s ms/s (≈%s%%) 系统CPU=%s%% 逻辑核心=%u 采样=%.2fs",
+         tag, fmtInt(procMsPerSec).c_str(), fmtInt(oneCorePct).c_str(), fmtInt(allCorePct).c_str(),
+         fmtInt(threadMsPerSec).c_str(), fmtInt(threadPct).c_str(), fmtInt(sysPct).c_str(),
+         g_cpuCores, dt);
+    g_cpuPrev = cur;
+}
+
 // ---------------- v4.12: 驱动约束日志 + KGSL 频率采样 ----------------
 // r7 诊断驱动把 Mesa 约束日志写入 PocketNT 应用 files 目录下的 a825_driver.log；
 // PocketNT 把 Z: 映射到主机根 /，因此 Win32 侧可直接读取该文件与 pocketnt.log 的 GPU 行。
@@ -2047,9 +2148,10 @@ static void startTest() {
     settleUiAnimationsForRun();
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     enterFullscreenTestMode();
+    resetCpuSampler();
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.13) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.14) ===");
     logLine(L"[ui] 测试期全屏渲染：挂起主窗口整窗重绘与局部遥测刷新，任务边界不再绘制仪表盘；3D 画面独占整屏并按原生像素渲染");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 测试全屏=1 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -2338,6 +2440,7 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     } else {
         logf(L"[verdict] 测试中止: 完成 %d/%d 项，通过 %d 项", done, kTestTaskCount, g_testPassed);
     }
+    logCpuUsage(L"测试结束");
     ingestDriverLogs(L"测试结束");
     logKgslSummary();
     flushLogFile();
@@ -2788,6 +2891,7 @@ static void renderFrame() {
              after - g_testStart, g_taskIndex + 1, kTestTaskCount, fps, avg,
              g_windowMinMs, g_windowMaxMs, (unsigned long long)g_windowFrames,
              modeInfo, g_renderW, g_renderH, g_backW, g_backH);
+        logCpuUsage(L"测试中");
         g_statFps = fps;
         g_statAvgMs = avg;
         g_statMaxMs = g_windowMaxMs;
@@ -3898,7 +4002,8 @@ static COLORREF logLineColor(const std::wstring& s) {
     if (s.find(L"[warn]") != std::wstring::npos) return C_LOG_WARN;
     if (s.find(L"[stat]") != std::wstring::npos) return C_LOG_STAT;
     if (s.find(L"[stage]") != std::wstring::npos) return C_LOG_STAGE;
-    if (s.find(L"[driver]") != std::wstring::npos || s.find(L"[kgsl]") != std::wstring::npos) return C_LOG_STAGE;
+    if (s.find(L"[driver]") != std::wstring::npos || s.find(L"[kgsl]") != std::wstring::npos ||
+        s.find(L"[cpu]") != std::wstring::npos) return C_LOG_STAGE;
     if (s.find(L"[summary]") != std::wstring::npos || s.find(L"✓") != std::wstring::npos) return C_LOG_OK;
     return C_LOG_NORMAL;
 }
@@ -5406,7 +5511,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.13",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.14",
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -5435,13 +5540,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.13 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.14 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
     logLine(L"[ui] v4.11 软仪器台再设计：悬浮圆角卡片壳体 · 圆角阶段泳道与双行步骤芯片 · 圆角遥测/图表/状态/日志内嵌卡片 · 胶囊按钮与圆角视口");
     logLine(L"[ui] v4.12 诊断日志增强：自动归并驱动约束日志与 KGSL 频率采样（不改变 v4.11 界面布局）");
     logLine(L"[ui] v4.13 全屏渲染：启动无边框全屏；测试时 3D 画面独占整屏、按原生像素渲染（取消 960×540 上限），结束后恢复仪表盘");
+    logLine(L"[ui] v4.14 CPU 占用采样：每秒 [cpu] 记录进程/主线程 CPU ms/s 与系统 CPU%，不改变测试任务与全屏渲染");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {
@@ -5468,6 +5574,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         }
     }
     logf(L"[sys] 日志文件=%s", g_logFile != INVALID_HANDLE_VALUE ? g_logPath.c_str() : L"(创建失败，仅界面显示)");
+    cpuSamplerInit();
     {
         MONITORINFO mi = {sizeof(mi)};
         HMONITOR mon = MonitorFromWindow(g_main, MONITOR_DEFAULTTONEAREST);

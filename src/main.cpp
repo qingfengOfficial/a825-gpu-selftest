@@ -431,7 +431,9 @@ static void logLine(const std::wstring& msg) {
         // 在 PocketNT / 移动存储上强制落盘会阻塞 150~300ms，污染每秒统计的 max 帧耗时。
         writeUtf8(g_logFile, line + L"\r\n");
     }
-    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+    // v4.3：测量期间禁止主窗口重绘。PocketNT 上 250% 缩放整窗 GDI+ 绘制约 0.5~1.5s，
+    // 若在帧间触发，单线程主循环会把重绘耗时全部算进帧间隔，表现为全程约 1 FPS。
+    if (g_main && !g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void logf(const wchar_t* fmt, ...) {
@@ -507,7 +509,7 @@ static const wchar_t* featureLevelName(D3D_FEATURE_LEVEL fl) {
 
 static void updateHeader(const std::wstring& state) {
     g_statusText = state;
-    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+    if (g_main && !g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void showToast(const std::wstring& text) {
@@ -516,7 +518,7 @@ static void showToast(const std::wstring& text) {
     g_toastUntil = g_toastStart + kToastDwellMs;
     if (g_main) {
         kickUiAnimation();
-        InvalidateRect(g_main, nullptr, FALSE);
+        if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
     }
 }
 
@@ -1652,6 +1654,7 @@ static void resetStats() {
 
 static void finishAllTests(bool aborted, bool deviceLost);
 static void beginTask(int idx);
+static void paintMainWindowNow();
 
 static void startTest() {
     if (g_running) return;
@@ -1666,7 +1669,8 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.2) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.3) ===");
+    logLine(L"[ui] 测量期间挂起主窗口重绘与周期刷新，仅在任务边界同步绘制一次，避免 GDI+ 重绘阻塞渲染帧");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
     logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
@@ -1690,6 +1694,18 @@ static void taskProgress(int& done, int& total, double& frac) {
     }
 }
 
+// v4.3：运行期界面不重绘，任务边界同步刷新时把统计卡对齐到上一项任务的完整结果，
+// 保证 FPS / 平均帧耗时 / 最慢帧 / 帧数来自同一采样区间。
+static void syncStatsCardToTask(int idx) {
+    if (idx < 0 || idx >= kTestTaskCount) return;
+    const TaskResultInfo& r = g_taskResults[idx];
+    if (!r.touched) return;
+    g_statFps = r.avgFps;
+    g_statAvgMs = r.avgMs;
+    g_statMaxMs = r.maxMs;
+    g_statFrames = r.frames;
+}
+
 static void beginTask(int idx) {
     if (!g_running) return;
     if (idx >= kTestTaskCount) {
@@ -1700,10 +1716,6 @@ static void beginTask(int idx) {
     g_taskIndex = idx;
     g_taskActive = true;
     g_curKind = (int)d.kind;
-    double now = nowSec();
-    g_taskStartT = now;
-    g_taskLastUiTick = now;
-    g_taskLastSwitchT = now;
     g_taskFrames = 0;
     g_taskSumMs = 0;
     g_taskMinMs = 1e9;
@@ -1716,13 +1728,11 @@ static void beginTask(int idx) {
     g_taskScale = d.alternateScale ? 1.0f : d.renderScale;
     g_loopIndex = 0;
     g_loopCount = 4;
-    g_loopStartT = now;
     g_loopStartFrames = 0;
     g_loopBest = 0.0;
     g_loopWorst = 1e9;
     g_adaptSegment = -1;
     g_adaptInstances = (int)k3dInstances;
-    g_adaptSegStartT = now;
     g_adaptSegFrames = 0;
     g_adaptBestFps = 0.0;
     g_adaptWorstFps = 1e9;
@@ -1731,7 +1741,6 @@ static void beginTask(int idx) {
     g_vramPasses = 0;
     g_vramErrors = 0;
     if (g_d3dOk) applyTaskRenderSize();
-    resetWindowStats(now);
 
     if (d.kind == TK_VRAM) {
         HRESULT vhr = createVramResources();
@@ -1770,7 +1779,29 @@ static void beginTask(int idx) {
         g_compatFail = 0;
         runDriverCompatProbe();
     }
-    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+
+    // v4.3：在任务计时开始前同步刷新一次主界面（新任务高亮、上一项芯片结果、
+    // 统计卡、日志与状态栏）；绘制耗时只记录到 [ui]，不计入帧间隔与任务时长。
+    if (idx > 0) {
+        syncStatsCardToTask(idx - 1);
+    } else {
+        g_statFps = 0.0;
+        g_statAvgMs = 0.0;
+        g_statMaxMs = 0.0;
+        g_statFrames = 0;
+    }
+    double uiT0 = nowSec();
+    paintMainWindowNow();
+    double uiMs = (nowSec() - uiT0) * 1000.0;
+    logf(L"[ui] 任务 %d/%d 边界界面刷新=%.0f ms（不计入任务计时与帧耗时）", idx + 1, kTestTaskCount, uiMs);
+
+    double now = nowSec();
+    g_taskStartT = now;
+    g_taskLastUiTick = now;
+    g_taskLastSwitchT = now;
+    g_loopStartT = now;
+    g_adaptSegStartT = now;
+    resetWindowStats(now);
 }
 
 static void completeTask(bool aborted) {
@@ -1918,6 +1949,7 @@ static void finishAllTests(bool aborted, bool deviceLost) {
         logf(L"[verdict] 测试中止: 完成 %d/%d 项，通过 %d 项", done, kTestTaskCount, g_testPassed);
     }
     flushLogFile();
+    syncStatsCardToTask(g_taskIndex);
 
     if (aborted) {
         wchar_t buf[96];
@@ -2318,7 +2350,7 @@ static void renderFrame() {
         logf(L"[task] 缩放切换 #%d: 渲染区=%ux%u → 输出=%ux%u (PSCopy 拉伸)",
              g_taskSwitches, g_renderW, g_renderH, g_backW, g_backH);
         resetWindowStats(after);
-        if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+        // v4.3：缩放切换仅写日志，不触发主窗口重绘（运行期界面在任务边界统一刷新）。
     }
 
     // 3DMark-style loops: close each loop and record its average FPS.
@@ -2366,18 +2398,16 @@ static void renderFrame() {
         g_statFps = fps;
         g_statAvgMs = avg;
         g_statMaxMs = g_windowMaxMs;
-        g_statFrames = g_frames;
+        g_statFrames = g_windowFrames;
         if (g_fpsHistCount < kFpsHistMax) {
             g_fpsHist[g_fpsHistCount++] = (float)fps;
         } else {
             memmove(g_fpsHist, g_fpsHist + 1, sizeof(float) * (kFpsHistMax - 1));
             g_fpsHist[kFpsHistMax - 1] = (float)fps;
         }
-        InvalidateRect(g_main, nullptr, FALSE);
+        // v4.3：不在这里 InvalidateRect——每秒统计只写日志并更新曲线样本；
+        // 界面在下一次任务边界同步绘制，避免整窗 GDI+ 重绘阻塞渲染循环。
         resetWindowCounters(after);
-    } else if (after - g_taskLastUiTick >= 0.25) {
-        g_taskLastUiTick = after;
-        if (g_main) InvalidateRect(g_main, &g_taskStripRect, FALSE);
     }
 }
 
@@ -2576,7 +2606,7 @@ static void kickUiAnimation() {
                 g_toastText.clear();
             }
         }
-        InvalidateRect(g_main, nullptr, FALSE);
+        if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
         return;
     }
     if (!g_uiAnimTimerOn) {
@@ -2600,7 +2630,8 @@ static void settleUiAnimationsForRun() {
             g_toastText.clear();
         }
     }
-    InvalidateRect(g_main, nullptr, FALSE);
+    // v4.3：运行开始后的首帧由 beginTask 边界同步绘制，这里不再另发整窗失效。
+    if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void uiAnimTick() {
@@ -2629,7 +2660,7 @@ static void uiAnimTick() {
         if (now < endAll) animating = true;
         else g_toastText.clear();
     }
-    InvalidateRect(g_main, nullptr, FALSE);
+    if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
     if (!animating) {
         KillTimer(g_main, 2);
         g_uiAnimTimerOn = false;
@@ -2815,7 +2846,7 @@ static void paintStatsCard(HDC dc) {
     for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].completed) finishedCount++;
     std::wstring mark;
     COLORREF markColor = C_MUTED;
-    if (g_running) { mark = L"实时采样"; markColor = C_GREEN; }
+    if (g_running) { mark = L"测量中 · 结束刷新"; markColor = C_BLUE; }
     else if (g_testCompleted) { mark = L"全部通过"; markColor = C_GREEN; }
     else if (touchedCount > 0) {
         if (g_testAborted) { mark = L"已中止"; markColor = C_AMBER; }
@@ -2957,8 +2988,19 @@ static void paintLogCard(HDC dc) {
     drawTextIn(dc, L"运行日志", titleR, C_TEXT, g_fontCardTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT metaR = {titleR.right + S(8), titleTop, g_logCard.right - pad, titleBot};
     bool pausedFollow = !g_allLog.empty() && !g_logFollow;
-    drawTextIn(dc, pausedFollow ? L"已暂停跟随 · 滚到底恢复" : L"实时写入 .log · Ctrl+C 复制",
-               metaR, pausedFollow ? C_AMBER : C_MUTED, g_fontSmall,
+    // v4.3：运行期主界面按任务边界刷新，日志卡标明刷新时机，避免误以为界面卡死。
+    std::wstring logMeta;
+    COLORREF logMetaColor = C_MUTED;
+    if (pausedFollow) {
+        logMeta = L"已暂停跟随 · 滚到底恢复";
+        logMetaColor = C_AMBER;
+    } else if (g_running) {
+        logMeta = L"测量中 · 每项结束后刷新界面";
+        logMetaColor = C_BLUE;
+    } else {
+        logMeta = L"实时写入 .log · Ctrl+C 复制";
+    }
+    drawTextIn(dc, logMeta, metaR, logMetaColor, g_fontSmall,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     fillHairline(dc, g_logCard.left + pad, lineY, g_logCard.right - pad, lineY + std::max(1, S(1)),
                  C_CARD_BORDER);
@@ -3044,13 +3086,14 @@ static void paintTaskStrip(HDC dc) {
     int done = 0, total = 0;
     double frac = 0.0;
     taskProgress(done, total, frac);
+    (void)frac;  // v4.3：运行期不重绘，芯片不再绘制实时进度条
     bool anyTouched = false;
     for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].touched) anyTouched = true;
 
     wchar_t meta[96];
     COLORREF metaColor = C_DIM;
     if (g_running && g_taskIndex >= 0 && g_taskIndex < kTestTaskCount) {
-        swprintf_s(meta, L"任务 %d / %d · %d%%", g_taskIndex + 1, kTestTaskCount, (int)(frac * 100.0 + 0.5));
+        swprintf_s(meta, L"任务 %d / %d · 测量中", g_taskIndex + 1, kTestTaskCount);
         metaColor = C_BLUE;
     } else if (g_testCompleted) {
         swprintf_s(meta, L"全部完成 · %d / %d 通过", g_testPassed, kTestTaskCount);
@@ -3146,22 +3189,8 @@ static void paintTaskStrip(HDC dc) {
         RECT nameR = {ix + d0 + S(6), r.top, durR.left - S(2), r.bottom};
         drawTextIn(dc, kTestTasks[i].name, nameR, fg, g_fontTaskName,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        if (active) {
-            int px0 = ix + d0 + S(6);
-            int px1 = r.right - S(8);
-            int ph = std::max(2, S(2));
-            int py = r.bottom - S(5);
-            if (px1 - px0 > ph * 2) {
-                RECT track = {px0, py, px1, py + ph};
-                fillRound(dc, track, ph / 2, RGB(20, 37, 58), RGB(20, 37, 58));
-                int fw = (int)((double)(px1 - px0) * frac);
-                if (fw >= ph) {
-                    RECT fillr = {px0, py, px0 + fw, py + ph};
-                    fillRound(dc, fillr, ph / 2, C_BLUE, C_BLUE);
-                }
-            }
-        }
+        // v4.3：主界面在任务边界刷新，运行中不再绘制随帧推进的芯片进度条，
+        // 由高亮芯片与「测量中」文案表达状态。
     }
 }
 
@@ -3407,6 +3436,23 @@ static void paintMain(HDC target, int w, int h) {
     SelectObject(dc, oldBmp);
     DeleteObject(bmp);
     DeleteDC(dc);
+}
+
+// v4.3：任务边界同步绘制主窗口。直接取窗口 DC 全量绘制并 ValidateRect，
+// 不经过 WM_PAINT 队列——运行期主循环会丢弃排队的 WM_PAINT，任务边界需要确定性刷新；
+// 调用方在计时开始前调用，因此这里的 GDI+ 绘制耗时不会计入帧间隔或任务时长。
+static void paintMainWindowNow() {
+    if (!g_main) return;
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return;
+    HDC dc = GetDC(g_main);
+    if (!dc) return;
+    paintMain(dc, w, h);
+    ReleaseDC(g_main, dc);
+    ValidateRect(g_main, nullptr);
 }
 
 static void paintRenderIdle(HDC dc, const RECT& rc) {
@@ -3668,7 +3714,7 @@ static void activateButton(int id) {
         case BTN_COPY: copyLogToClipboard(); break;
         case BTN_OPEN: openLogFolder(); break;
     }
-    InvalidateRect(g_main, nullptr, FALSE);
+    if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void cycleFocus(bool backwards) {
@@ -3682,13 +3728,13 @@ static void cycleFocus(bool backwards) {
         if (isButtonEnabled(id)) {
             g_focusButton = id;
             g_showFocus = true;
-            InvalidateRect(g_main, nullptr, FALSE);
+            if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
             return;
         }
     }
     g_focusButton = BTN_NONE;
     g_showFocus = false;
-    InvalidateRect(g_main, nullptr, FALSE);
+    if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
 static void handleKey(WPARAM vk) {
@@ -3706,7 +3752,7 @@ static void handleKey(WPARAM vk) {
         if (g_showFocus || g_focusButton != BTN_NONE) {
             g_focusButton = BTN_NONE;
             g_showFocus = false;
-            InvalidateRect(g_main, nullptr, FALSE);
+            if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
         }
         return;
     }
@@ -3718,7 +3764,7 @@ static void handleKey(WPARAM vk) {
         } else {
             startTest();
         }
-        InvalidateRect(g_main, nullptr, FALSE);
+        if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
     } else if (vk == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
         copyLogToClipboard();
     }
@@ -3740,7 +3786,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                     resizeSwap((UINT)std::max<LONG>(1, rc.right - rc.left),
                                (UINT)std::max<LONG>(1, rc.bottom - rc.top));
                 }
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_GETMINMAXINFO: {
@@ -3768,7 +3814,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
-            if (w > 0 && h > 0) paintMain(dc, w, h);
+                if (w > 0 && h > 0 && !g_running) paintMain(dc, w, h);
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -3801,7 +3847,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             if (g_showFocus || g_focusButton != BTN_NONE) {
                 g_focusButton = BTN_NONE;
                 g_showFocus = false;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
             }
             int id = hitButton(x, y);
             if (id != BTN_NONE && isButtonEnabled(id)) {
@@ -3837,7 +3883,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             if (g_logScroll < 0) g_logScroll = 0;
             if (g_logScroll > maxScroll) g_logScroll = maxScroll;
             g_logFollow = (g_logScroll >= maxScroll);
-            InvalidateRect(hwnd, nullptr, FALSE);
+            if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         case WM_SETCURSOR:
@@ -3860,7 +3906,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 if (GetTickCount64() >= g_toastUntil) {
                     if (!g_toastText.empty()) {
                         g_toastText.clear();
-                        InvalidateRect(hwnd, nullptr, FALSE);
+                        if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
                     }
                     KillTimer(hwnd, 1);
                 }
@@ -3898,8 +3944,10 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 resizeSwap((UINT)std::max<LONG>(1, rrc.right - rrc.left),
                            (UINT)std::max<LONG>(1, rrc.bottom - rrc.top));
             }
-            InvalidateRect(hwnd, nullptr, TRUE);
-            InvalidateRect(g_render, nullptr, FALSE);
+            if (!g_running) {
+                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(g_render, nullptr, FALSE);
+            }
             return 0;
         }
         case WM_DESTROY:
@@ -4005,7 +4053,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.2",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.3",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4031,7 +4079,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.2 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.3 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";
@@ -4075,6 +4123,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { loop = false; break; }
+            // v4.3：运行期丢弃排队的 WM_PAINT（含父窗口与预览子窗口），
+            // 避免任何残留失效在帧间触发整窗 GDI+ 重绘阻塞渲染循环；
+            // 任务边界的界面刷新由 beginTask() 里的 paintMainWindowNow() 同步完成。
+            if (msg.message == WM_PAINT && g_running) {
+                if (msg.hwnd == g_main || msg.hwnd == g_render) ValidateRect(msg.hwnd, nullptr);
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

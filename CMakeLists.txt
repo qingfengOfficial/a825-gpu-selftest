@@ -1,13 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
 project(A825GpuSelfTest LANGUAGES CXX)
+enable_language(RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_executable(A825GpuSelfTest WIN32 src/main.cpp)
+add_executable(A825GpuSelfTest WIN32 src/main.cpp app.rc)
 
-target_include_directories(A825GpuSelfTest PRIVATE src)
+target_include_directories(A825GpuSelfTest PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(A825GpuSelfTest PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 if(MSVC)

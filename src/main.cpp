@@ -217,6 +217,8 @@ static HFONT g_fontIdleTitle = nullptr;
 static HFONT g_fontMetric = nullptr;
 static HFONT g_fontMetricSmall = nullptr;
 static HFONT g_fontTaskName = nullptr;
+static HFONT g_fontMicroUI = nullptr;    // v4.10: phase label / per-task state word (10 px)
+static HFONT g_fontMicroMono = nullptr;  // v4.10: task index, duration, phase seconds (10 px mono)
 
 static HCURSOR g_cursorHand = nullptr;
 static float g_scale = 1.0f;
@@ -1746,7 +1748,7 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.9) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.10) ===");
     logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
@@ -2513,6 +2515,8 @@ static void recreateFonts() {
     if (g_fontMetric) DeleteObject(g_fontMetric);
     if (g_fontMetricSmall) DeleteObject(g_fontMetricSmall);
     if (g_fontTaskName) DeleteObject(g_fontTaskName);
+    if (g_fontMicroUI) DeleteObject(g_fontMicroUI);
+    if (g_fontMicroMono) DeleteObject(g_fontMicroMono);
     g_fontTitle = make(S(22), 600, L"Microsoft YaHei UI");
     g_fontSubtitle = make(S(11), 400, L"Microsoft YaHei UI");
     g_fontCardTitle = make(S(12), 600, L"Microsoft YaHei UI");
@@ -2527,6 +2531,9 @@ static void recreateFonts() {
     g_fontMetric = make(S(17), 700, L"Consolas");
     g_fontMetricSmall = make(S(12), 700, L"Consolas");
     g_fontTaskName = make(S(12), 500, L"Microsoft YaHei UI");
+    // v4.10: compact secondary line inside the phase-lane task sequence.
+    g_fontMicroUI = make(S(10), 600, L"Microsoft YaHei UI");
+    g_fontMicroMono = make(S(10), 600, L"Consolas");
 }
 
 static void initGdiplus() {
@@ -3708,7 +3715,7 @@ static void paintTaskStrip(HDC dc) {
     int done = 0, total = 0;
     double frac = 0.0;
     taskProgress(done, total, frac);
-    (void)frac;  // v4.3：运行期不重绘，矩阵不再绘制实时进度条
+    (void)frac;  // v4.3：运行期不重绘，任务序列只在任务边界随主界面刷新
     bool anyTouched = false;
     for (int i = 0; i < kTestTaskCount; ++i) if (g_taskResults[i].touched) anyTouched = true;
 
@@ -3734,129 +3741,207 @@ static void paintTaskStrip(HDC dc) {
     RECT metaR = {titleR.right, headTop, sr.right, headTop + headH};
     drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-    // v4.8: flat 5 x 3 test matrix inside one hairline grid (no individual chips). Each cell
-    // carries index / task name / state glyph / duration on one line; state is carried by a
-    // quiet cell tint, index colour and a drawn check/cross so it never relies on colour alone.
-    // The active cell uses live blue, distinct from the orange primary action.
-    const int cols = 5;
-    const int rows = (kTestTaskCount + cols - 1) / cols;
-    int matrixTop = headTop + headH + S(dense ? 4 : 5);
-    int matrixBottom = sr.bottom;
-    int colW = sw / cols;
-    int rowH = (matrixBottom - matrixTop) / rows;
-    if (colW < S(72) || rowH < S(20)) return;
-    int lw = std::max(1, S(1));
-
-    auto cellRect = [&](int i, bool trimRight, bool trimBottom) -> RECT {
-        int row = i / cols;
-        int col = i % cols;
-        int x = sr.left + col * colW;
-        int y = matrixTop + row * rowH;
-        RECT r = {x + lw, y + lw, x + colW, y + rowH};
-        if (col == cols - 1) r.right = sr.left + sw - (trimRight ? lw : 0);
-        if (row == rows - 1) r.bottom = matrixBottom - (trimBottom ? lw : 0);
-        return r;
+    // v4.10: the task sequence becomes a three-lane test program instead of a uniform
+    // 5 x 3 grid. The fixed 01..15 order is grouped into 基础(01-03) / 压力(04-09) /
+    // 场景(10-15). Each task is a two-line step cell: line 1 = index + name + state glyph,
+    // line 2 = explicit state word + planned seconds. Only lane rules + one gutter rule
+    // remain; state is carried by tint + left bar + glyph + word so it never relies on colour.
+    struct PhaseDef { const wchar_t* name; int first; int count; };
+    static const PhaseDef phases[3] = {
+        {L"基础", 0, 3},
+        {L"压力", 3, 6},
+        {L"场景", 9, 6},
     };
-    for (int i = 0; i < kTestTaskCount; ++i) {
-        const TaskResultInfo& res = g_taskResults[i];
-        bool active = g_running && g_taskIndex == i;
-        bool passed = res.touched && res.passed;
-        bool failed = res.touched && !res.passed;
-        COLORREF bg = C_BG;
-        if (active) bg = mixColor(C_BG, C_BLUE, 0.11f);
-        else if (passed) bg = mixColor(C_BG, C_GREEN, 0.055f);
-        else if (failed) bg = mixColor(C_BG, C_RED, 0.075f);
-        if (bg != C_BG) {
-            RECT r = cellRect(i, true, true);
-            HBRUSH br = CreateSolidBrush(bg);
-            FillRect(dc, &r, br);
-            DeleteObject(br);
-        }
+    int lanesTop = headTop + headH + S(dense ? 4 : 5);
+    int lanesBottom = sr.bottom;
+    if (lanesBottom - lanesTop < S(60)) return;
+    int lw = std::max(1, S(1));
+    int outerL = sr.left;
+    int outerR = sr.left + sw;
+    int innerTop = lanesTop + lw;
+    int innerBottom = lanesBottom - lw;
+    int usable = innerBottom - innerTop - lw * 2;
+    if (usable < S(45)) return;
+    int gutterW = S(dense ? 46 : 56);
+    int gutterR = outerL + gutterW;
+    int areaL = gutterR + S(dense ? 5 : 6);
+    int areaR = outerR - lw - S(dense ? 3 : 4);
+    if (areaR - areaL < S(120)) return;
+    int gapX = S(2);
+    int padL = S(dense ? 8 : 10);
+    int padR = S(dense ? 7 : 9);
+    int accW = S(2);
+
+    struct CellGeom { int first; int count; int laneTop; int laneBot; int cellW; };
+    CellGeom geo[3];
+    for (int p = 0; p < 3; ++p) {
+        int laneTop = innerTop + (p * usable) / 3 + p * lw;
+        int laneBot = innerTop + ((p + 1) * usable) / 3 + p * lw;
+        int count = phases[p].count;
+        int cellW = (areaR - areaL - gapX * (count - 1)) / count;
+        geo[p] = {phases[p].first, count, laneTop, laneBot, cellW};
     }
 
-    // Hairline grid: outer frame + internal column/row rules.
-    fillHairline(dc, sr.left, matrixTop, sr.left + sw, matrixTop + lw, C_MATRIX_LINE);
-    fillHairline(dc, sr.left, matrixBottom - lw, sr.left + sw, matrixBottom, C_MATRIX_LINE);
-    fillHairline(dc, sr.left, matrixTop, sr.left + lw, matrixBottom, C_MATRIX_LINE);
-    fillHairline(dc, sr.left + sw - lw, matrixTop, sr.left + sw, matrixBottom, C_MATRIX_LINE);
-    for (int c = 1; c < cols; ++c) {
-        int x = sr.left + c * colW;
-        fillHairline(dc, x, matrixTop, x + lw, matrixBottom, C_MATRIX_LINE);
-    }
-    for (int r = 1; r < rows; ++r) {
-        int y = matrixTop + r * rowH;
-        fillHairline(dc, sr.left, y, sr.left + sw, y + lw, C_MATRIX_LINE);
-    }
-
-    for (int i = 0; i < kTestTaskCount; ++i) {
-        int row = i / cols;
-        int col = i % cols;
-        int x = sr.left + col * colW;
-        int y = matrixTop + row * rowH;
-        const TaskResultInfo& res = g_taskResults[i];
-        bool active = g_running && g_taskIndex == i;
-        bool passed = res.touched && res.passed;
-        bool failed = res.touched && !res.passed;
-
-        COLORREF fg = C_MUTED, sub = C_DIM, indexColor = C_FAINT, markColor = C_DIM;
-        if (active) {
-            fg = C_TEXT;
-            sub = RGB(141, 180, 204);
-            indexColor = C_BLUE;
-        } else if (passed) {
-            fg = RGB(210, 227, 215);
-            sub = RGB(107, 138, 118);
-            indexColor = C_GREEN;
-            markColor = C_GREEN;
-        } else if (failed) {
-            fg = RGB(244, 192, 186);
-            sub = RGB(156, 109, 104);
-            indexColor = C_RED;
-            markColor = C_RED;
-        }
-
-        int padX = S(dense ? 6 : 10);
-        int idxW = S(16);
-        wchar_t num[8];
-        swprintf_s(num, L"%02d", i + 1);
-        RECT idxR = {x + padX, y, x + padX + idxW, y + rowH};
-        drawTextIn(dc, num, idxR, indexColor, g_fontMetricSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-        wchar_t durText[16];
-        int durSec = (int)(kTestTasks[i].duration + 0.5f);
-        swprintf_s(durText, L"%ds", durSec);
-        int durW = measureTextW(dc, g_fontMetricSmall, durText);
-        RECT durR = {x + colW - padX - durW, y, x + colW - padX, y + rowH};
-        drawTextIn(dc, durText, durR, sub, g_fontMetricSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        int nameLeft = x + padX + idxW + S(dense ? 5 : 6);
-        int nameRight = durR.left - S(6);
-        if (passed || failed) {
-            int gs = S(10);
-            int gx = durR.left - S(dense ? 5 : 8) - gs;
-            int gy = y + (rowH - gs) / 2;
-            if (gx > nameLeft + S(8)) {
-                HPEN gp = CreatePen(PS_SOLID, std::max(1, S(2)), markColor);
-                HGDIOBJ oldP = SelectObject(dc, gp);
-                if (passed) {
-                    MoveToEx(dc, gx + S(1), gy + S(5), nullptr);
-                    LineTo(dc, gx + S(4), gy + S(8));
-                    LineTo(dc, gx + S(9), gy + S(2));
-                } else {
-                    MoveToEx(dc, gx + S(2), gy + S(2), nullptr);
-                    LineTo(dc, gx + S(8), gy + S(8));
-                    MoveToEx(dc, gx + S(8), gy + S(2), nullptr);
-                    LineTo(dc, gx + S(2), gy + S(8));
-                }
-                SelectObject(dc, oldP);
-                DeleteObject(gp);
-                nameRight = gx - S(dense ? 3 : 4);
+    // Cell state tints + left status bars first (inset from lane rules so hairlines stay crisp).
+    for (int p = 0; p < 3; ++p) {
+        const CellGeom& g = geo[p];
+        for (int c = 0; c < g.count; ++c) {
+            int i = g.first + c;
+            const TaskResultInfo& res = g_taskResults[i];
+            bool active = g_running && g_taskIndex == i;
+            bool passed = res.touched && res.passed;
+            bool failed = res.touched && !res.passed;
+            if (!active && !passed && !failed) continue;
+            int x = areaL + c * (g.cellW + gapX);
+            RECT cr = {x, g.laneTop + S(1), x + g.cellW, g.laneBot - S(1)};
+            COLORREF bg = C_BG;
+            COLORREF bar = C_BG;
+            if (active) {
+                bg = mixColor(C_BG, C_BLUE, 0.115f);
+                bar = C_BLUE;
+            } else if (passed) {
+                bg = mixColor(C_BG, C_GREEN, 0.055f);
+                bar = mixColor(C_BG, C_GREEN, 0.55f);
+            } else {
+                bg = mixColor(C_BG, C_RED, 0.075f);
+                bar = C_RED;
             }
+            HBRUSH br = CreateSolidBrush(bg);
+            FillRect(dc, &cr, br);
+            DeleteObject(br);
+            RECT barR = {cr.left, cr.top, cr.left + accW, cr.bottom};
+            HBRUSH bb = CreateSolidBrush(bar);
+            FillRect(dc, &barR, bb);
+            DeleteObject(bb);
         }
-        if (nameRight < nameLeft + S(8)) nameRight = nameLeft + S(8);
-        RECT nameR = {nameLeft, y, nameRight, y + rowH};
-        drawTextIn(dc, kTestTasks[i].name, nameR, fg, g_fontTaskName,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    // One outer frame, two lane rules, one vertical gutter rule: calmer than a full cell grid.
+    fillHairline(dc, outerL, lanesTop, outerR, lanesTop + lw, C_MATRIX_LINE);
+    fillHairline(dc, outerL, lanesBottom - lw, outerR, lanesBottom, C_MATRIX_LINE);
+    fillHairline(dc, outerL, lanesTop, outerL + lw, lanesBottom, C_MATRIX_LINE);
+    fillHairline(dc, outerR - lw, lanesTop, outerR, lanesBottom, C_MATRIX_LINE);
+    fillHairline(dc, gutterR, innerTop, gutterR + lw, innerBottom, C_MATRIX_LINE);
+    for (int p = 0; p < 2; ++p) {
+        int sepY = geo[p].laneBot;
+        fillHairline(dc, outerL, sepY, outerR, sepY + lw, C_MATRIX_LINE);
+    }
+
+    for (int p = 0; p < 3; ++p) {
+        const CellGeom& g = geo[p];
+        // Gutter: phase label + planned seconds for that phase.
+        int phaseSecs = 0;
+        for (int c = 0; c < g.count; ++c)
+            phaseSecs += (int)(kTestTasks[g.first + c].duration + 0.5f);
+        wchar_t secText[16];
+        swprintf_s(secText, L"%ds", phaseSecs);
+        int nameH = S(dense ? 15 : 17);
+        int secH = S(dense ? 12 : 13);
+        int gx = outerL + S(dense ? 6 : 7);
+        int gy = g.laneTop + (g.laneBot - g.laneTop - (nameH + secH)) / 2;
+        RECT phaseR = {gx, gy, gutterR - S(2), gy + nameH};
+        drawTextIn(dc, phases[p].name, phaseR, C_MUTED, g_fontMicroUI,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT secR = {gx, gy + nameH, gutterR - S(2), gy + nameH + secH};
+        drawTextIn(dc, secText, secR, C_FAINT, g_fontMicroMono,
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        int line1H = S(dense ? 16 : 18);
+        int line2H = S(dense ? 13 : 14);
+        int lineGap = S(dense ? 1 : 2);
+        int textBlockH = line1H + lineGap + line2H;
+
+        for (int c = 0; c < g.count; ++c) {
+            int i = g.first + c;
+            int x = areaL + c * (g.cellW + gapX);
+            RECT cell = {x, g.laneTop + S(1), x + g.cellW, g.laneBot - S(1)};
+            RECT content = {cell.left + padL, cell.top, cell.right - padR, cell.bottom};
+            int cy = cell.top + (cell.bottom - cell.top - textBlockH) / 2;
+            RECT l1 = {content.left, cy, content.right, cy + line1H};
+            RECT l2 = {content.left, cy + line1H + lineGap, content.right, cy + textBlockH};
+
+            const TaskResultInfo& res = g_taskResults[i];
+            bool active = g_running && g_taskIndex == i;
+            bool passed = res.touched && res.passed;
+            bool failed = res.touched && !res.passed;
+
+            const wchar_t* stateText = L"待测";
+            COLORREF fg = C_MUTED, stateCol = C_FAINT, indexCol = C_FAINT, durCol = C_DIM, markCol = C_DIM;
+            if (active) {
+                stateText = L"运行中";
+                fg = C_TEXT; stateCol = C_BLUE; indexCol = C_BLUE; durCol = RGB(141, 180, 204); markCol = C_BLUE;
+            } else if (passed) {
+                stateText = L"通过";
+                fg = RGB(210, 227, 215); stateCol = C_GREEN; indexCol = C_GREEN; durCol = RGB(107, 138, 118); markCol = C_GREEN;
+            } else if (failed) {
+                stateText = L"未通过";
+                fg = RGB(244, 192, 186); stateCol = C_RED; indexCol = C_RED; durCol = RGB(156, 109, 104); markCol = C_RED;
+            }
+
+            wchar_t num[8];
+            swprintf_s(num, L"%02d", i + 1);
+            int idxW = measureTextW(dc, g_fontMicroMono, num);
+            RECT idxR = {l1.left, l1.top, l1.left + idxW, l1.bottom};
+            drawTextIn(dc, num, idxR, indexCol, g_fontMicroMono, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            const int glyphW = S(10);
+            bool hasGlyph = active || passed || failed;
+            int nameLeft = l1.left + idxW + S(5);
+            int nameRight = l1.right - (hasGlyph ? glyphW + S(5) : 0);
+            if (nameRight < nameLeft + S(12)) nameRight = nameLeft + S(12);
+            RECT nameR = {nameLeft, l1.top, nameRight, l1.bottom};
+            drawTextIn(dc, kTestTasks[i].name, nameR, fg, g_fontTaskName,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            if (hasGlyph) {
+                int gx2 = l1.right - glyphW;
+                int gy2 = l1.top + (line1H - glyphW) / 2;
+                if (active) {
+                    int cx = gx2 + glyphW / 2;
+                    int cy2 = gy2 + glyphW / 2;
+                    COLORREF activeBg = mixColor(C_BG, C_BLUE, 0.115f);
+                    int hr = S(5);
+                    int dr = S(3);
+                    HBRUSH halo = CreateSolidBrush(mixColor(activeBg, C_BLUE, 0.22f));
+                    HGDIOBJ oldB = SelectObject(dc, halo);
+                    HGDIOBJ oldP = SelectObject(dc, GetStockObject(NULL_PEN));
+                    Ellipse(dc, cx - hr, cy2 - hr, cx + hr, cy2 + hr);
+                    HBRUSH dot = CreateSolidBrush(C_BLUE);
+                    SelectObject(dc, dot);
+                    Ellipse(dc, cx - dr, cy2 - dr, cx + dr, cy2 + dr);
+                    SelectObject(dc, oldP);
+                    SelectObject(dc, oldB);
+                    DeleteObject(halo);
+                    DeleteObject(dot);
+                } else {
+                    HPEN gp = CreatePen(PS_SOLID, std::max(1, S(2)), markCol);
+                    HGDIOBJ oldP = SelectObject(dc, gp);
+                    if (passed) {
+                        MoveToEx(dc, gx2 + S(1), gy2 + S(5), nullptr);
+                        LineTo(dc, gx2 + S(4), gy2 + S(8));
+                        LineTo(dc, gx2 + S(9), gy2 + S(2));
+                    } else {
+                        MoveToEx(dc, gx2 + S(2), gy2 + S(2), nullptr);
+                        LineTo(dc, gx2 + S(8), gy2 + S(8));
+                        MoveToEx(dc, gx2 + S(8), gy2 + S(2), nullptr);
+                        LineTo(dc, gx2 + S(2), gy2 + S(8));
+                    }
+                    SelectObject(dc, oldP);
+                    DeleteObject(gp);
+                }
+            }
+
+            RECT stateR = {l2.left, l2.top, l2.right, l2.bottom};
+            drawTextIn(dc, stateText, stateR, stateCol, g_fontMicroUI,
+                       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            wchar_t durText[16];
+            int durSec = (int)(kTestTasks[i].duration + 0.5f);
+            swprintf_s(durText, L"%ds", durSec);
+            int durW = measureTextW(dc, g_fontMicroMono, durText);
+            RECT durR = {l2.right - durW, l2.top, l2.right, l2.bottom};
+            drawTextIn(dc, durText, durR, durCol, g_fontMicroMono,
+                       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
     }
 }
 
@@ -4075,7 +4160,7 @@ static void paintMain(HDC target, int w, int h) {
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         // v4.4：状态条底部 15 段任务进度轨（FeelCurve progress-steps 静态分段表达），
-        // 每项完成/失败/中止/运行中颜色与任务矩阵一致，只在任务边界随主界面同步刷新。
+        // 每项完成/失败/中止/运行中颜色与任务序列一致，只在任务边界随主界面同步刷新。
         int railLeft = g_statusRect.left;
         int railRight = g_statusRect.right;
         int railGap = S(2);
@@ -4359,9 +4444,9 @@ static void layoutControls(int w, int h) {
     g_railRect = {railX, headerH, w, h};
     g_canvasCard = {leftL, contentTop, leftR, contentBottom};
 
-    // Left pane: stage header, 1px-inset D3D viewport frame, flat task matrix at the bottom.
+    // Left pane: stage header, 1px-inset D3D viewport frame, three-lane task sequence at the bottom.
     int stageHeadH = dense ? S(30) : S(34);
-    int taskH = dense ? S(122) : S(146);
+    int taskH = dense ? S(138) : S(164);
     int taskTop = contentBottom - taskH;
     g_taskStripRect = {leftL, taskTop, leftR, contentBottom};
     int stageTop = contentTop + stageHeadH;
@@ -4872,7 +4957,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.9",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.10",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -4898,9 +4983,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.9 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.10 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
+    logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {
@@ -4981,6 +5067,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (g_fontMetric) DeleteObject(g_fontMetric);
     if (g_fontMetricSmall) DeleteObject(g_fontMetricSmall);
     if (g_fontTaskName) DeleteObject(g_fontTaskName);
+    if (g_fontMicroUI) DeleteObject(g_fontMicroUI);
+    if (g_fontMicroMono) DeleteObject(g_fontMicroMono);
     if (g_gdiplusToken) { Gdiplus::GdiplusShutdown(g_gdiplusToken); g_gdiplusToken = 0; }
     return 0;
 }

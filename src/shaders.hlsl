@@ -40,3 +40,11 @@ float4 PSMain(VSOut i) : SV_TARGET
     col *= 0.75 + 0.25 * sin(uv.x * 24.0 + g_time) * sin(uv.y * 24.0 - g_time);
     return float4(saturate(col), 1.0);
 }
+
+Texture2D g_tex : register(t0);
+SamplerState g_samp : register(s0);
+
+float4 PSCopy(VSOut i) : SV_TARGET
+{
+    return g_tex.Sample(g_samp, i.uv);
+}

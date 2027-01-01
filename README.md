@@ -1,10 +1,17 @@
-# A825 GPU 渲染自测 v1.2（Windows ARM64）
+# A825 GPU 渲染自测 v1.3（Windows ARM64）
 
 用于在 PocketNT（Windows ARM 环境）或 Windows 11 ARM 电脑上自测 D3D11 GPU 渲染性能并输出日志。
 
-## 相对 v1.0 的修改
+## 版本修改
 
-v1.0 在 iQOO Z10 Turbo Pro / PocketNT 上日志停在 `[config] ... 同步=Present(1,0)` 后程序卡住，且界面较简陋。v1.2 同时修正测试负载与重做界面：
+### v1.3 修复
+- 修复计时器 bug：`QueryPerformanceFrequency` 与起始计数之前共用了同一个变量，导致 `nowSec()` 时间差被错误缩放，日志里没有每秒 `[stat]`，`[summary]` 也无法正常统计。v1.3 把频率与起始计数分开，FPS / 平均帧耗时 / 最大帧耗时恢复正常。
+- 修复预览只渲染左上角的问题：分形着色器现在先渲染到离屏纹理（最多 960×540），再用 `PSCopy` 全屏拷贝拉伸铺满整个交换链；既保持轻量渲染，又让预览完整填满窗口。
+- 首帧日志改为依次记录离屏分形 `Draw`、全屏拷贝 `Draw` 与 `Present(0,0)` 的耗时。
+
+### v1.2 相对 v1.0 的修改
+
+v1.0 在 iQOO Z10 Turbo Pro / PocketNT 上日志停在 `[config] ... 同步=Present(1,0)` 后程序卡住，且界面较简陋。v1.1/v1.2 同时修正测试负载与重做界面：
 
 ### 稳定性修复
 - 默认片元循环从 32 次降到 12 次。
@@ -37,8 +44,8 @@ v1.0 在 iQOO Z10 Turbo Pro / PocketNT 上日志停在 `[config] ... 同步=Pres
 3. 点「开始测试」，观察日志是否依次出现：
    - `[stage] 1/2 清屏并调用 Present(0,0)…`
    - `[stage] 1/2 Present 返回: 0x00000000`
-   - `[stage] 2/2 首帧: 提交 Draw(3)…`
-   - `[stage] 2/2 首帧: Draw 已提交，调用 Present(0,0)…`
+   - `[stage] 2/2 首帧: 提交离屏分形 Draw(3)…`
+   - `[stage] 2/2 首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)…`
    - `[stage] 2/2 首帧完成: ...`
    - 之后每秒出现 `[stat] ...`
 4. 测试 10–30 秒后点「停止测试」，日志会输出 `[summary]` 汇总。
@@ -49,8 +56,8 @@ v1.0 在 iQOO Z10 Turbo Pro / PocketNT 上日志停在 `[config] ... 同步=Pres
 日志会停在具体的 `[stage]` 行，对应结论：
 
 - 停在 `[stage] 1/2 清屏并调用 Present(0,0)...` 之后、`Present 返回` 之前：Present / 交换链在 PocketNT 下阻塞。
-- 停在 `[stage] 2/2 首帧: 提交 Draw(3)...` 之后、`Draw 已提交` 之前：分形 shader 的绘制调用阻塞。
-- 停在 `[stage] 2/2 首帧: Draw 已提交，调用 Present(0,0)...` 之后、`首帧完成` 之前：带渲染结果的 Present 阻塞。
+- 停在 `[stage] 2/2 首帧: 提交离屏分形 Draw(3)...` 之后、离屏 Draw 与全屏拷贝已提交之前：分形 shader 或全屏拷贝的绘制调用阻塞。
+- 停在 `[stage] 2/2 首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)...` 之后、`首帧完成` 之前：带渲染结果的 Present 阻塞。
 
 ## 注意
 

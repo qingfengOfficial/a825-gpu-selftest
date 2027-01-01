@@ -20,6 +20,7 @@
 
 #include "shaders_vs.h"
 #include "shaders_ps.h"
+#include "shaders_ps_copy.h"
 
 #ifndef PROCESSOR_ARCHITECTURE_ARM64
 #define PROCESSOR_ARCHITECTURE_ARM64 12
@@ -112,8 +113,13 @@ static ID3D11Device* g_device = nullptr;
 static ID3D11DeviceContext* g_context = nullptr;
 static IDXGISwapChain* g_swap = nullptr;
 static ID3D11RenderTargetView* g_rtv = nullptr;
+static ID3D11Texture2D* g_offTex = nullptr;
+static ID3D11RenderTargetView* g_offRtv = nullptr;
+static ID3D11ShaderResourceView* g_offSrv = nullptr;
+static ID3D11SamplerState* g_samp = nullptr;
 static ID3D11VertexShader* g_vs = nullptr;
 static ID3D11PixelShader* g_ps = nullptr;
+static ID3D11PixelShader* g_psCopy = nullptr;
 static ID3D11Buffer* g_cb = nullptr;
 
 static bool g_d3dOk = false;
@@ -135,6 +141,7 @@ static HANDLE g_logFile = INVALID_HANDLE_VALUE;
 static std::wstring g_allLog;
 
 static LARGE_INTEGER g_qpf = {};
+static LARGE_INTEGER g_qpcStart = {};
 static bool g_havePrev = false;
 static double g_prevFrameTime = 0.0;
 static double g_windowStart = 0.0;
@@ -157,7 +164,7 @@ static int S(int v) {
 static double nowSec() {
     LARGE_INTEGER c;
     QueryPerformanceCounter(&c);
-    return (double)(c.QuadPart - g_qpf.QuadPart) / (double)g_qpf.QuadPart;
+    return (double)(c.QuadPart - g_qpcStart.QuadPart) / (double)g_qpf.QuadPart;
 }
 
 static std::wstring formatHr(HRESULT hr) {
@@ -289,12 +296,21 @@ static void showToast(const std::wstring& text) {
 }
 
 // ---------------- D3D11 ----------------
+static void releaseOffscreen() {
+    if (g_offSrv) { g_offSrv->Release(); g_offSrv = nullptr; }
+    if (g_offRtv) { g_offRtv->Release(); g_offRtv = nullptr; }
+    if (g_offTex) { g_offTex->Release(); g_offTex = nullptr; }
+}
+
 static void cleanupD3D() {
     g_d3dOk = false;
     if (g_context) g_context->ClearState();
+    releaseOffscreen();
     if (g_cb) { g_cb->Release(); g_cb = nullptr; }
+    if (g_psCopy) { g_psCopy->Release(); g_psCopy = nullptr; }
     if (g_ps) { g_ps->Release(); g_ps = nullptr; }
     if (g_vs) { g_vs->Release(); g_vs = nullptr; }
+    if (g_samp) { g_samp->Release(); g_samp = nullptr; }
     if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; }
     if (g_swap) { g_swap->Release(); g_swap = nullptr; }
     if (g_context) { g_context->Release(); g_context = nullptr; }
@@ -309,6 +325,30 @@ static HRESULT createRenderTarget() {
     hr = g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
     back->Release();
     return hr;
+}
+
+static HRESULT createOffscreenTarget() {
+    releaseOffscreen();
+    if (!g_device || g_renderW == 0 || g_renderH == 0) return E_FAIL;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = g_renderW;
+    td.Height = g_renderH;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    HRESULT hr = g_device->CreateTexture2D(&td, nullptr, &g_offTex);
+    if (FAILED(hr)) return hr;
+    hr = g_device->CreateRenderTargetView(g_offTex, nullptr, &g_offRtv);
+    if (FAILED(hr)) return hr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MostDetailedMip = 0;
+    sd.Texture2D.MipLevels = 1;
+    return g_device->CreateShaderResourceView(g_offTex, &sd, &g_offSrv);
 }
 
 static void updateRenderSize() {
@@ -407,6 +447,25 @@ static bool initD3D(HWND hwnd) {
         cleanupD3D();
         return false;
     }
+    hr = g_device->CreatePixelShader(g_PSCopyShader, sizeof(g_PSCopyShader), nullptr, &g_psCopy);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreatePixelShader(PSCopy) 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
+
+    D3D11_SAMPLER_DESC sampDesc = {};
+    sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampDesc.MaxLOD = 0;
+    hr = g_device->CreateSamplerState(&sampDesc, &g_samp);
+    if (FAILED(hr)) {
+        logf(L"[d3d] CreateSamplerState 失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
 
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = sizeof(FrameCB);
@@ -426,9 +485,15 @@ static bool initD3D(HWND hwnd) {
         cleanupD3D();
         return false;
     }
+    hr = createOffscreenTarget();
+    if (FAILED(hr)) {
+        logf(L"[d3d] 创建离屏渲染目标失败: %s", formatHr(hr).c_str());
+        cleanupD3D();
+        return false;
+    }
 
-    logf(L"[d3d] Shader 字节码: VS=%zu bytes PS=%zu bytes, 迭代=%d",
-         sizeof(g_VSShader), sizeof(g_PSShader), g_iterations);
+    logf(L"[d3d] Shader 字节码: VS=%zu bytes PS=%zu bytes PSCopy=%zu bytes, 迭代=%d",
+         sizeof(g_VSShader), sizeof(g_PSShader), sizeof(g_PSCopyShader), g_iterations);
     g_d3dOk = true;
     return true;
 }
@@ -452,8 +517,13 @@ static void resizeSwap(UINT w, UINT h) {
         logf(L"[d3d] resize 后创建 RTV 失败: %s", formatHr(hr).c_str());
         return;
     }
+    hr = createOffscreenTarget();
+    if (FAILED(hr)) {
+        logf(L"[d3d] resize 后创建离屏目标失败: %s", formatHr(hr).c_str());
+        return;
+    }
     g_havePrev = false;
-    logf(L"[d3d] ResizeBuffers 完成: 输出=%ux%u 渲染区=%ux%u", g_backW, g_backH, g_renderW, g_renderH);
+    logf(L"[d3d] ResizeBuffers 完成: 输出=%ux%u 离屏渲染区=%ux%u", g_backW, g_backH, g_renderW, g_renderH);
 }
 
 static void resetStats() {
@@ -486,7 +556,7 @@ static void startTest() {
     resetStats();
     g_running = true;
     g_stage = 0;
-    logLine(L"=== 开始 GPU 渲染自测 (v1.2 安全模式) ===");
+    logLine(L"=== 开始 GPU 渲染自测 (v1.3 安全模式) ===");
     logf(L"[config] 迭代=%d 渲染区=%ux%u 输出=%ux%u 同步=Present(0,0) 渲染目标=BGRA8",
          g_iterations, g_renderW, g_renderH, g_backW, g_backH);
     logLine(L"[stage] 1/2 将先做清屏 + Present(0,0) 检查，再做分形 shader 渲染");
@@ -528,7 +598,8 @@ static void handleDeviceLost(HRESULT hr) {
 }
 
 static void renderFrame() {
-    if (!g_d3dOk || !g_running || !g_device || !g_context || !g_swap || !g_rtv) return;
+    if (!g_d3dOk || !g_running || !g_device || !g_context || !g_swap || !g_rtv ||
+        !g_offRtv || !g_offSrv || !g_psCopy || !g_samp) return;
     if (g_renderW == 0 || g_renderH == 0) return;
 
     const float clearColor[4] = {0.04f, 0.05f, 0.08f, 1.0f};
@@ -590,24 +661,42 @@ static void renderFrame() {
         g_context->Unmap(g_cb, 0);
     }
 
-    D3D11_VIEWPORT vp = {};
-    vp.TopLeftX = 0;
-    vp.TopLeftY = 0;
-    vp.Width = (float)g_renderW;
-    vp.Height = (float)g_renderH;
-    vp.MinDepth = 0.0f;
-    vp.MaxDepth = 1.0f;
-    g_context->RSSetViewports(1, &vp);
-    g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+    D3D11_VIEWPORT vpOff = {};
+    vpOff.TopLeftX = 0;
+    vpOff.TopLeftY = 0;
+    vpOff.Width = (float)g_renderW;
+    vpOff.Height = (float)g_renderH;
+    vpOff.MinDepth = 0.0f;
+    vpOff.MaxDepth = 1.0f;
+    g_context->RSSetViewports(1, &vpOff);
+    g_context->OMSetRenderTargets(1, &g_offRtv, nullptr);
 
-    g_context->ClearRenderTargetView(g_rtv, clearColor);
+    g_context->ClearRenderTargetView(g_offRtv, clearColor);
     g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_context->VSSetShader(g_vs, nullptr, 0);
     g_context->PSSetShader(g_ps, nullptr, 0);
     g_context->PSSetConstantBuffers(0, 1, &g_cb);
-    if (firstFrame) logLine(L"[stage] 2/2 首帧: 提交 Draw(3)…");
+    if (firstFrame) logLine(L"[stage] 2/2 首帧: 提交离屏分形 Draw(3)…");
     g_context->Draw(3, 0);
-    if (firstFrame) logLine(L"[stage] 2/2 首帧: Draw 已提交，调用 Present(0,0)…");
+
+    // 将离屏分形结果拉伸铺满整个窗口交换链，解决小视口只占左上角的问题。
+    D3D11_VIEWPORT vpBack = {};
+    vpBack.TopLeftX = 0;
+    vpBack.TopLeftY = 0;
+    vpBack.Width = (float)g_backW;
+    vpBack.Height = (float)g_backH;
+    vpBack.MinDepth = 0.0f;
+    vpBack.MaxDepth = 1.0f;
+    g_context->RSSetViewports(1, &vpBack);
+    g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+    ID3D11ShaderResourceView* srv = g_offSrv;
+    g_context->PSSetShaderResources(0, 1, &srv);
+    g_context->PSSetSamplers(0, 1, &g_samp);
+    g_context->PSSetShader(g_psCopy, nullptr, 0);
+    g_context->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_context->PSSetShaderResources(0, 1, &nullSrv);
+    if (firstFrame) logLine(L"[stage] 2/2 首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)…");
 
     HRESULT hr = g_swap->Present(0, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
@@ -1277,7 +1366,7 @@ static LRESULT CALLBACK renderWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     SetProcessDPIAware();
     QueryPerformanceFrequency(&g_qpf);
-    QueryPerformanceCounter(&g_qpf);
+    QueryPerformanceCounter(&g_qpcStart);
     g_inst = hInstance;
     g_cursorHand = LoadCursorW(nullptr, IDC_HAND);
 
@@ -1318,7 +1407,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v1.2",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v1.3",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -1342,7 +1431,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v1.2 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v1.3 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

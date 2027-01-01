@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.1 (self-developed GUI + 6 ported scenes + UI polish)."""
+"""Static acceptance checks for A825GpuSelfTest v4.2 (self-developed GUI + 6 ported scenes + UI polish + dense layout)."""
 import re
 import struct
 import sys
@@ -31,9 +31,24 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.1" in main, "main.cpp missing v4.1 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.1)" in main, "main.cpp missing v4.1 start log")
-check('"FileVersion", "4.1.0.0"' in text("app.rc"), "app.rc FileVersion is not 4.1.0.0")
+check("A825 GPU 渲染自测 v4.2" in main, "main.cpp missing v4.2 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.2)" in main, "main.cpp missing v4.2 start log")
+check('"FileVersion", "4.2.0.0"' in text("app.rc"), "app.rc FileVersion is not 4.2.0.0")
+
+# v4.2: dense layout for short high-DPI screens + consistent finished/failed states.
+for token, msg in [
+    ("g_denseLayout", "main.cpp missing dense layout flag"),
+    ("bool dense = h < S(620);", "main.cpp missing short-window dense threshold"),
+    ("int contentTop = dense ? S(60) :", "main.cpp dense header height missing"),
+    ("int maxStats = contentH - stagger - S(70);", "main.cpp missing guaranteed log card reserve"),
+    ("int logHead = dense ? S(33) : S(45);", "main.cpp missing dense log header"),
+    ("g_testAborted", "main.cpp missing explicit abort flag"),
+    ("L\"未通过 · 通过 %d / %d\"", "main.cpp missing failed task-strip meta text"),
+    ("mark = L\"未通过\"; markColor = C_RED;", "main.cpp missing failed stats mark"),
+    ("MoveToEx(dc, ix + S(4), iy + S(4), nullptr);", "main.cpp missing failed chip cross icon"),
+    ("iconFg = RGB(255, 150, 140);", "main.cpp missing red failed chip icon color"),
+]:
+    check(token in main, msg)
 
 # v4.1 UI polish: motion, accessibility, state clarity, and benchmark-safe animation gating.
 for token, msg in [
@@ -63,7 +78,7 @@ check("totalTaskSeconds()" in main, "main.cpp does not compute total task second
 check("约 63 秒" not in main, "main.cpp still contains hardcoded 63 秒")
 check("kTestTaskCount] = " not in main and "g_taskResults[16]" in main, "task result array not expanded")
 check("int rows = (kTestTaskCount + cols - 1) / cols;" in main, "task strip rows not dynamic")
-check("int taskStripH = S(138);" in main, "task strip height not updated for 3 rows")
+check("int taskStripH = dense ? S(124) : S(138);" in main, "task strip height not updated for 3 rows")
 for ps, inc in [
     ("g_psRaymarch", "shaders_ps_raymarch.h"),
     ("g_psOcean", "shaders_ps_ocean.h"),
@@ -89,7 +104,7 @@ dups = sorted({f for f in funcs if funcs.count(f) > 1})
 check(not dups, f"duplicate HLSL function names: {dups}")
 
 # README + notices + workflow
-check("v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.1 summary incomplete")
+check("v4.2" in readme and "v4.1" in readme and "v4.0" in readme and "15 项" in readme and "111" in readme, "README v4.2 summary incomplete")
 check("SPI_GETCLIENTAREAANIMATION" in readme, "README missing reduced-motion / benchmark guard note")
 check("AIO-Graphics-Test" in readme and "Apache-2.0" in readme, "README missing third-party attribution")
 check("AIO-Graphics-Test" in notices and "Apache License" in license_aio, "notices/LICENSE-AIO incomplete")
@@ -137,4 +152,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.1 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.2 source checks passed")

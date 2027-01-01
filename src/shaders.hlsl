@@ -226,3 +226,16 @@ float4 PS3D(PS3DIn i) : SV_TARGET
     col += i.color.rgb * rim * 0.55;
     return float4(pow(saturate(col), 0.9), 1.0);
 }
+
+// ---------------------------------------------------------------------------
+// v3.2 driver compatibility probe: compute shader UAV write + CPU read-back.
+// Writes a deterministic pattern for 256 elements; verified in C++.
+// ---------------------------------------------------------------------------
+RWStructuredBuffer<uint> g_probeOut : register(u0);
+
+[numthreads(64, 1, 1)]
+void CSProbe(uint3 tid : SV_DispatchThreadID)
+{
+    uint i = tid.x;
+    g_probeOut[i] = (i * 2654435761u) ^ (i >> 1) ^ 0xA825u;
+}

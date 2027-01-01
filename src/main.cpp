@@ -7,6 +7,7 @@
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi.h>
 #include <shellapi.h>
 #include <gdiplus.h>
@@ -29,6 +30,7 @@
 #include "shaders_ps_pattern.h"
 #include "shaders_vs3d.h"
 #include "shaders_ps3d.h"
+#include "shaders_cs_probe.h"
 
 #ifndef PROCESSOR_ARCHITECTURE_ARM64
 #define PROCESSOR_ARCHITECTURE_ARM64 12
@@ -71,9 +73,10 @@ enum ButtonId : int {
     BTN_OPEN = 4
 };
 
-// v3.1: market-style GPU stress suite + real 3D scene (instanced mesh, depth buffer, lighting).
+// v3.2: market-style GPU stress suite + real 3D scene + comprehensive driver compatibility probe.
 enum TaskKind : int {
-    TK_CLEAR = 0,     // clear + Present smoke check
+    TK_CAPS = 0,      // driver compatibility query: adapter/caps/formats/MSAA/compute/pipeline probes
+    TK_CLEAR,         // clear + Present smoke check
     TK_SCENE3D,       // real 3D mesh rendering: instanced torus, depth buffer, lighting
     TK_FUR,           // FurMark-style ray-marched furry torus burn-in
     TK_LOOPS,         // 3DMark-style repeated 3D scene loops + frame-rate stability score
@@ -94,6 +97,7 @@ struct TestTaskDef {
 };
 
 static const TestTaskDef kTestTasks[] = {
+    {L"驱动体检", L"D3D11 设备/驱动/格式/MSAA/Compute/UAV 能力查询与兼容性判定", TK_CAPS,     0,  1.0f, 2.0f,  false},
     {L"呈现检查", L"清屏 + Present(0,0) 冒烟检查",                         TK_CLEAR,    1,  0.5f, 2.0f,  false},
     {L"3D场景",   L"真 3D：64 实例化环面网格 / 顶点+索引+实例缓冲 / D24S8 深度缓冲 / 动态光照", TK_SCENE3D, 0, 1.0f, 12.0f, false},
     {L"循环稳定", L"3DMark 式 3D 场景 4 轮循环，帧率稳定性 ≥97% 通过",      TK_LOOPS,    0,  1.0f, 12.0f, false},
@@ -227,6 +231,10 @@ static ID3D11PixelShader* g_psFur = nullptr;
 static ID3D11PixelShader* g_psPattern = nullptr;
 static ID3D11VertexShader* g_vs3d = nullptr;
 static ID3D11PixelShader* g_ps3d = nullptr;
+static ID3D11ComputeShader* g_csProbe = nullptr;
+static int g_compatPass = 0;
+static int g_compatWarn = 0;
+static int g_compatFail = 0;
 static ID3D11InputLayout* g_il3d = nullptr;
 static ID3D11Buffer* g_vb3d = nullptr;
 static ID3D11Buffer* g_ib3d = nullptr;
@@ -749,6 +757,7 @@ static void cleanupD3D() {
     releaseOffscreen();
     releaseVramResources();
     if (g_cb) { g_cb->Release(); g_cb = nullptr; }
+    if (g_csProbe) { g_csProbe->Release(); g_csProbe = nullptr; }
     if (g_psPattern) { g_psPattern->Release(); g_psPattern = nullptr; }
     if (g_psFur) { g_psFur->Release(); g_psFur = nullptr; }
     if (g_psCopy) { g_psCopy->Release(); g_psCopy = nullptr; }
@@ -934,6 +943,12 @@ static bool initD3D(HWND hwnd) {
         cleanupD3D();
         return false;
     }
+    hr = g_device->CreateComputeShader(g_CSProbeShader, sizeof(g_CSProbeShader), nullptr, &g_csProbe);
+    if (FAILED(hr)) {
+        // 不阻断启动：让“驱动体检”任务把 Compute 不可用记为 FAIL，其余压力任务仍可继续。
+        g_csProbe = nullptr;
+        logf(L"[d3d] CreateComputeShader(CSProbe) 失败（驱动体检将标记 Compute 不兼容）: %s", formatHr(hr).c_str());
+    }
 
     D3D11_SAMPLER_DESC sampDesc = {};
     sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -979,9 +994,9 @@ static bool initD3D(HWND hwnd) {
         return false;
     }
 
-    logf(L"[d3d] Shader 字节码: VS=%zu PS=%zu PSCopy=%zu PSFur=%zu PSPattern=%zu VS3D=%zu PS3D=%zu bytes",
+    logf(L"[d3d] Shader 字节码: VS=%zu PS=%zu PSCopy=%zu PSFur=%zu PSPattern=%zu VS3D=%zu PS3D=%zu CSProbe=%zu bytes",
          sizeof(g_VSShader), sizeof(g_PSShader), sizeof(g_PSCopyShader), sizeof(g_PSFurShader), sizeof(g_PSPatternShader),
-         sizeof(g_VS3DShader), sizeof(g_PS3DShader));
+         sizeof(g_VS3DShader), sizeof(g_PS3DShader), sizeof(g_CSProbeShader));
     g_d3dOk = true;
     return true;
 }
@@ -1012,6 +1027,464 @@ static void resizeSwap(UINT w, UINT h) {
     }
     g_havePrev = false;
     logf(L"[d3d] ResizeBuffers 完成: 输出=%ux%u 离屏渲染区=%ux%u", g_backW, g_backH, g_renderW, g_renderH);
+}
+
+// ---------------- v3.2 driver compatibility probe ----------------
+template <typename T>
+static void safeRelease(T*& p) {
+    if (p) { p->Release(); p = nullptr; }
+}
+
+static std::wstring formatSupportBits(UINT f) {
+    std::wstring s;
+    auto add = [&](UINT bit, const wchar_t* name) {
+        if (f & bit) {
+            if (!s.empty()) s += L"|";
+            s += name;
+        }
+    };
+    add(D3D11_FORMAT_SUPPORT_BUFFER, L"BUFFER");
+    add(D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER, L"VB");
+    add(D3D11_FORMAT_SUPPORT_IA_INDEX_BUFFER, L"IB");
+    add(D3D11_FORMAT_SUPPORT_TEXTURE2D, L"TEX2D");
+    add(D3D11_FORMAT_SUPPORT_SHADER_LOAD, L"LOAD");
+    add(D3D11_FORMAT_SUPPORT_SHADER_SAMPLE, L"SAMPLE");
+    add(D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON, L"COMPARE");
+    add(D3D11_FORMAT_SUPPORT_MIP, L"MIP");
+    add(D3D11_FORMAT_SUPPORT_MIP_AUTOGEN, L"AUTOGEN");
+    add(D3D11_FORMAT_SUPPORT_RENDER_TARGET, L"RT");
+    add(D3D11_FORMAT_SUPPORT_BLENDABLE, L"BLEND");
+    add(D3D11_FORMAT_SUPPORT_DEPTH_STENCIL, L"DS");
+    add(D3D11_FORMAT_SUPPORT_CPU_LOCKABLE, L"CPU");
+    add(D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE, L"RESOLVE");
+    add(D3D11_FORMAT_SUPPORT_DISPLAY, L"DISPLAY");
+    add(D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT, L"CAST");
+    add(D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET, L"MSAA");
+    add(D3D11_FORMAT_SUPPORT_MULTISAMPLE_LOAD, L"MSAA_LOAD");
+    add(D3D11_FORMAT_SUPPORT_SHADER_GATHER, L"GATHER");
+    add(D3D11_FORMAT_SUPPORT_DECODER_OUTPUT, L"DECODER");
+    add(D3D11_FORMAT_SUPPORT_VIDEO_PROCESSOR_OUTPUT, L"VPP_OUT");
+    add(D3D11_FORMAT_SUPPORT_VIDEO_PROCESSOR_INPUT, L"VPP_IN");
+    if (s.empty()) s = L"none";
+    return s;
+}
+
+static void compatRecord(bool ok, bool required, const std::wstring& detail) {
+    const wchar_t* tag = ok ? L"PASS" : (required ? L"FAIL" : L"WARN");
+    if (ok) g_compatPass++;
+    else if (required) g_compatFail++;
+    else g_compatWarn++;
+    logf(L"[compat] %s %s", tag, detail.c_str());
+}
+
+static HRESULT probeColorTarget(DXGI_FORMAT fmt, UINT sampleCount, bool wantSrv, std::wstring& detail) {
+    if (!g_device) return E_FAIL;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 64;
+    td.Height = 64;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = sampleCount;
+    td.SampleDesc.Quality = 0;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | (wantSrv ? D3D11_BIND_SHADER_RESOURCE : 0);
+    ID3D11Texture2D* tex = nullptr;
+    HRESULT hr = g_device->CreateTexture2D(&td, nullptr, &tex);
+    if (FAILED(hr)) {
+        detail = L"CreateTexture2D " + formatHr(hr);
+        return hr;
+    }
+    ID3D11RenderTargetView* rtv = nullptr;
+    hr = g_device->CreateRenderTargetView(tex, nullptr, &rtv);
+    if (FAILED(hr)) {
+        detail = L"CreateRenderTargetView " + formatHr(hr);
+        safeRelease(tex);
+        return hr;
+    }
+    if (wantSrv) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = fmt;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MostDetailedMip = 0;
+        sd.Texture2D.MipLevels = 1;
+        ID3D11ShaderResourceView* srv = nullptr;
+        hr = g_device->CreateShaderResourceView(tex, &sd, &srv);
+        if (FAILED(hr)) {
+            detail = L"CreateShaderResourceView " + formatHr(hr);
+            safeRelease(rtv);
+            safeRelease(tex);
+            return hr;
+        }
+        safeRelease(srv);
+    }
+    safeRelease(rtv);
+    safeRelease(tex);
+    detail = std::wstring(L"CreateTexture2D + RTV") + (wantSrv ? L" + SRV" : L"") + L" OK";
+    return S_OK;
+}
+
+static HRESULT probeDepthTarget(DXGI_FORMAT fmt, std::wstring& detail) {
+    if (!g_device) return E_FAIL;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 64;
+    td.Height = 64;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.SampleDesc.Quality = 0;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ID3D11Texture2D* tex = nullptr;
+    HRESULT hr = g_device->CreateTexture2D(&td, nullptr, &tex);
+    if (FAILED(hr)) {
+        detail = L"CreateTexture2D " + formatHr(hr);
+        return hr;
+    }
+    ID3D11DepthStencilView* dsv = nullptr;
+    hr = g_device->CreateDepthStencilView(tex, nullptr, &dsv);
+    if (FAILED(hr)) {
+        detail = L"CreateDepthStencilView " + formatHr(hr);
+        safeRelease(tex);
+        return hr;
+    }
+    safeRelease(dsv);
+    safeRelease(tex);
+    detail = L"CreateTexture2D + DSV OK";
+    return S_OK;
+}
+
+static HRESULT probeBcTexture(DXGI_FORMAT fmt, std::wstring& detail) {
+    if (!g_device) return E_FAIL;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 8;
+    td.Height = 8;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* tex = nullptr;
+    HRESULT hr = g_device->CreateTexture2D(&td, nullptr, &tex);
+    if (FAILED(hr)) {
+        detail = L"CreateTexture2D " + formatHr(hr);
+        return hr;
+    }
+    safeRelease(tex);
+    detail = L"CreateTexture2D(SRV) OK";
+    return S_OK;
+}
+
+static bool probeMsaa4x(std::wstring& detail) {
+    if (!g_device || !g_context) {
+        detail = L"device/context unavailable";
+        return false;
+    }
+    UINT quality = 0;
+    HRESULT hr = g_device->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &quality);
+    if (FAILED(hr) || quality == 0) {
+        wchar_t b[96];
+        swprintf_s(b, L"CheckMultisampleQualityLevels(4x) hr=%s quality=%u", formatHr(hr).c_str(), quality);
+        detail = b;
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC cd = {};
+    cd.Width = 64;
+    cd.Height = 64;
+    cd.MipLevels = 1;
+    cd.ArraySize = 1;
+    cd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    cd.SampleDesc.Count = 4;
+    cd.SampleDesc.Quality = 0;
+    cd.Usage = D3D11_USAGE_DEFAULT;
+    cd.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* color = nullptr;
+    hr = g_device->CreateTexture2D(&cd, nullptr, &color);
+    if (FAILED(hr)) {
+        detail = L"Create 4x MSAA color texture " + formatHr(hr);
+        return false;
+    }
+    ID3D11RenderTargetView* rtv = nullptr;
+    hr = g_device->CreateRenderTargetView(color, nullptr, &rtv);
+    if (FAILED(hr)) {
+        detail = L"Create 4x MSAA RTV " + formatHr(hr);
+        safeRelease(color);
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC dd = cd;
+    dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ID3D11Texture2D* depth = nullptr;
+    hr = g_device->CreateTexture2D(&dd, nullptr, &depth);
+    if (FAILED(hr)) {
+        detail = L"Create 4x MSAA D24S8 texture " + formatHr(hr);
+        safeRelease(rtv);
+        safeRelease(color);
+        return false;
+    }
+    ID3D11DepthStencilView* dsv = nullptr;
+    hr = g_device->CreateDepthStencilView(depth, nullptr, &dsv);
+    if (FAILED(hr)) {
+        detail = L"Create 4x MSAA DSV " + formatHr(hr);
+        safeRelease(depth);
+        safeRelease(rtv);
+        safeRelease(color);
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC rd = {};
+    rd.Width = 64;
+    rd.Height = 64;
+    rd.MipLevels = 1;
+    rd.ArraySize = 1;
+    rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rd.SampleDesc.Count = 1;
+    rd.Usage = D3D11_USAGE_DEFAULT;
+    rd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* resolved = nullptr;
+    hr = g_device->CreateTexture2D(&rd, nullptr, &resolved);
+    if (FAILED(hr)) {
+        detail = L"Create resolve target " + formatHr(hr);
+        safeRelease(dsv);
+        safeRelease(depth);
+        safeRelease(rtv);
+        safeRelease(color);
+        return false;
+    }
+    ID3D11RenderTargetView* rtvs[1] = {rtv};
+    g_context->OMSetRenderTargets(1, rtvs, dsv);
+    const float clearMsaa[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+    g_context->ClearRenderTargetView(rtv, clearMsaa);
+    g_context->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+    g_context->ResolveSubresource(resolved, 0, color, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    safeRelease(resolved);
+    safeRelease(dsv);
+    safeRelease(depth);
+    safeRelease(rtv);
+    safeRelease(color);
+    detail = L"4x MSAA RGBA8 + D24S8 DSV + ResolveSubresource OK";
+    return true;
+}
+
+static bool probeComputeUav(std::wstring& detail) {
+    if (!g_device || !g_context || !g_csProbe) {
+        detail = L"CSProbe shader unavailable";
+        return false;
+    }
+    const UINT count = 256;
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = count * 4;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.CPUAccessFlags = 0;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 4;
+    ID3D11Buffer* buf = nullptr;
+    HRESULT hr = g_device->CreateBuffer(&bd, nullptr, &buf);
+    if (FAILED(hr)) {
+        detail = L"CreateBuffer(UAV) " + formatHr(hr);
+        return false;
+    }
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.Format = DXGI_FORMAT_UNKNOWN;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.FirstElement = 0;
+    ud.Buffer.NumElements = count;
+    ud.Buffer.Flags = 0;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    hr = g_device->CreateUnorderedAccessView(buf, &ud, &uav);
+    if (FAILED(hr)) {
+        detail = L"CreateUnorderedAccessView " + formatHr(hr);
+        safeRelease(buf);
+        return false;
+    }
+    D3D11_BUFFER_DESC sbd = bd;
+    sbd.Usage = D3D11_USAGE_STAGING;
+    sbd.BindFlags = 0;
+    sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Buffer* staging = nullptr;
+    hr = g_device->CreateBuffer(&sbd, nullptr, &staging);
+    if (FAILED(hr)) {
+        detail = L"CreateBuffer(staging) " + formatHr(hr);
+        safeRelease(uav);
+        safeRelease(buf);
+        return false;
+    }
+    g_context->CSSetShader(g_csProbe, nullptr, 0);
+    ID3D11UnorderedAccessView* uavs[1] = {uav};
+    g_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+    g_context->Dispatch(4, 1, 1);
+    ID3D11UnorderedAccessView* nullUav = nullptr;
+    g_context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    g_context->CSSetShader(nullptr, nullptr, 0);
+    g_context->CopyResource(staging, buf);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    hr = g_context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        detail = L"Map staging " + formatHr(hr);
+        safeRelease(staging);
+        safeRelease(uav);
+        safeRelease(buf);
+        return false;
+    }
+    unsigned mismatches = 0;
+    const unsigned* vals = (const unsigned*)mapped.pData;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned expected = (i * 2654435761u) ^ (i >> 1) ^ 0xA825u;
+        if (vals[i] != expected) mismatches++;
+    }
+    g_context->Unmap(staging, 0);
+    safeRelease(staging);
+    safeRelease(uav);
+    safeRelease(buf);
+    wchar_t b[128];
+    swprintf_s(b, L"Dispatch(4,1,1) 256 elements, mismatches=%u", mismatches);
+    detail = b;
+    return mismatches == 0;
+}
+
+static void runDriverCompatProbe() {
+    g_compatPass = 0;
+    g_compatWarn = 0;
+    g_compatFail = 0;
+    logLine(L"[compat] ===== GPU 驱动适配性体检开始（能力查询 + 运行时探针） =====");
+    if (!g_d3dOk || !g_device || !g_context) {
+        compatRecord(false, true, L"D3D11 设备不可用，无法进行兼容性体检");
+        logLine(L"[compat] ===== 体检中止：设备未初始化 =====");
+        return;
+    }
+
+    bool featureOk = g_featureLevel >= D3D_FEATURE_LEVEL_11_0;
+    compatRecord(featureOk, true,
+                 std::wstring(L"D3D11 FeatureLevel≥11_0（SM5.0 管线要求）: ") + featureLevelName(g_featureLevel));
+    compatRecord(g_driverType.find(L"WARP") == std::wstring::npos, true,
+                 std::wstring(L"硬件驱动路径: ") + g_driverType + L" / 适配器=" + g_adapterDesc);
+
+    IDXGIDevice* dxgiDev = nullptr;
+    if (SUCCEEDED(g_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) && dxgiDev) {
+        IDXGIAdapter* adapter = nullptr;
+        if (SUCCEEDED(dxgiDev->GetAdapter(&adapter)) && adapter) {
+            DXGI_ADAPTER_DESC desc = {};
+            if (SUCCEEDED(adapter->GetDesc(&desc))) {
+                logf(L"[compat] INFO DXGI: VendorId=0x%04X DeviceId=0x%04X SubSysId=0x%08X Revision=0x%04X DedicatedVRAM=%llu MB SharedSystem=%llu MB AdapterFlags=0x%X",
+                     desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision,
+                     (unsigned long long)(desc.DedicatedVideoMemory / (1024ULL * 1024ULL)),
+                     (unsigned long long)(desc.SharedSystemMemory / (1024ULL * 1024ULL)),
+                     (unsigned)desc.Flags);
+            }
+            LARGE_INTEGER umd = {};
+            HRESULT uhr = adapter->CheckInterfaceSupport(__uuidof(ID3D11Device), &umd);
+            if (SUCCEEDED(uhr)) {
+                logf(L"[compat] INFO UMD 驱动版本: %u.%u.%u.%u (raw=0x%08X%08X)",
+                     (unsigned)HIWORD(umd.HighPart), (unsigned)LOWORD(umd.HighPart),
+                     (unsigned)HIWORD(umd.LowPart), (unsigned)LOWORD(umd.LowPart),
+                     (unsigned)umd.HighPart, (unsigned)umd.LowPart);
+            } else {
+                logf(L"[compat] INFO UMD 版本查询不可用: %s", formatHr(uhr).c_str());
+            }
+            adapter->Release();
+        }
+        dxgiDev->Release();
+    } else {
+        logLine(L"[compat] INFO IDXGIDevice 查询不可用");
+    }
+
+    ID3D11Device1* dev1 = nullptr;
+    HRESULT d1hr = g_device->QueryInterface(__uuidof(ID3D11Device1), (void**)&dev1);
+    logf(L"[compat] INFO 接口层级: ID3D11Device1=%s", (SUCCEEDED(d1hr) && dev1) ? L"支持" : L"不可用");
+    safeRelease(dev1);
+
+    D3D11_FEATURE_DATA_THREADING th = {};
+    HRESULT fhr = g_device->CheckFeatureSupport(D3D11_FEATURE_THREADING, &th, sizeof(th));
+    if (SUCCEEDED(fhr)) {
+        logf(L"[compat] INFO 多线程能力: DriverConcurrentCreates=%s DriverCommandLists=%s",
+             th.DriverConcurrentCreates ? L"yes" : L"no", th.DriverCommandLists ? L"yes" : L"no");
+    } else {
+        logf(L"[compat] INFO 多线程能力查询失败: %s", formatHr(fhr).c_str());
+    }
+    D3D11_FEATURE_DATA_DOUBLES dbl = {};
+    fhr = g_device->CheckFeatureSupport(D3D11_FEATURE_DOUBLES, &dbl, sizeof(dbl));
+    if (SUCCEEDED(fhr)) {
+        logf(L"[compat] INFO double 精度着色器运算: %s", dbl.DoublePrecisionFloatShaderOps ? L"yes" : L"no");
+    } else {
+        logf(L"[compat] INFO double 精度查询失败: %s", formatHr(fhr).c_str());
+    }
+
+    struct FmtDef { DXGI_FORMAT fmt; const wchar_t* name; };
+    static const FmtDef kFmts[] = {
+        {DXGI_FORMAT_B8G8R8A8_UNORM, L"BGRA8_UNORM"},
+        {DXGI_FORMAT_R8G8B8A8_UNORM, L"RGBA8_UNORM"},
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, L"RGBA16F"},
+        {DXGI_FORMAT_R32G32B32A32_FLOAT, L"RGBA32F"},
+        {DXGI_FORMAT_R11G11B10_FLOAT, L"R11G11B10F"},
+        {DXGI_FORMAT_R16_FLOAT, L"R16F"},
+        {DXGI_FORMAT_R32_FLOAT, L"R32F"},
+        {DXGI_FORMAT_R8_UNORM, L"R8_UNORM"},
+        {DXGI_FORMAT_D24_UNORM_S8_UINT, L"D24S8"},
+        {DXGI_FORMAT_D32_FLOAT, L"D32F"},
+        {DXGI_FORMAT_BC1_UNORM, L"BC1_UNORM"},
+        {DXGI_FORMAT_BC3_UNORM, L"BC3_UNORM"},
+        {DXGI_FORMAT_BC7_UNORM, L"BC7_UNORM"},
+    };
+    for (int i = 0; i < (int)ARRAYSIZE(kFmts); ++i) {
+        UINT sup = 0;
+        HRESULT hr = g_device->CheckFormatSupport(kFmts[i].fmt, &sup);
+        if (FAILED(hr)) {
+            logf(L"[compat] INFO 格式 %s: CheckFormatSupport 失败 %s", kFmts[i].name, formatHr(hr).c_str());
+            continue;
+        }
+        UINT q2 = 0, q4 = 0, q8 = 0;
+        g_device->CheckMultisampleQualityLevels(kFmts[i].fmt, 2, &q2);
+        g_device->CheckMultisampleQualityLevels(kFmts[i].fmt, 4, &q4);
+        g_device->CheckMultisampleQualityLevels(kFmts[i].fmt, 8, &q8);
+        logf(L"[compat] INFO 格式 %s: support=0x%X [%s] msaaQ(2/4/8)=%u/%u/%u",
+             kFmts[i].name, sup, formatSupportBits(sup).c_str(), q2, q4, q8);
+    }
+
+    std::wstring detail;
+    HRESULT hr = probeColorTarget(DXGI_FORMAT_B8G8R8A8_UNORM, 1, true, detail);
+    compatRecord(SUCCEEDED(hr), true, std::wstring(L"BGRA8 渲染目标（交换链/离屏格式）") + L": " + detail);
+    hr = probeColorTarget(DXGI_FORMAT_R8G8B8A8_UNORM, 1, true, detail);
+    compatRecord(SUCCEEDED(hr), true, std::wstring(L"RGBA8 渲染目标 + SRV") + L": " + detail);
+    hr = probeDepthTarget(DXGI_FORMAT_D24_UNORM_S8_UINT, detail);
+    compatRecord(SUCCEEDED(hr), true, std::wstring(L"D24S8 深度模板") + L": " + detail);
+    hr = probeColorTarget(DXGI_FORMAT_R16G16B16A16_FLOAT, 1, true, detail);
+    compatRecord(SUCCEEDED(hr), false, std::wstring(L"RGBA16F HDR 渲染目标（可选）") + L": " + detail);
+    hr = probeDepthTarget(DXGI_FORMAT_D32_FLOAT, detail);
+    compatRecord(SUCCEEDED(hr), false, std::wstring(L"D32F 深度（可选）") + L": " + detail);
+    hr = probeBcTexture(DXGI_FORMAT_BC1_UNORM, detail);
+    compatRecord(SUCCEEDED(hr), false, std::wstring(L"BC1(DXT1) 压缩纹理（可选）") + L": " + detail);
+    hr = probeBcTexture(DXGI_FORMAT_BC3_UNORM, detail);
+    compatRecord(SUCCEEDED(hr), false, std::wstring(L"BC3(DXT5) 压缩纹理（可选）") + L": " + detail);
+    hr = probeBcTexture(DXGI_FORMAT_BC7_UNORM, detail);
+    compatRecord(SUCCEEDED(hr), false, std::wstring(L"BC7 压缩纹理（可选）") + L": " + detail);
+
+    std::wstring msaaDetail;
+    bool msaaOk = probeMsaa4x(msaaDetail);
+    compatRecord(msaaOk, false, std::wstring(L"4x MSAA（RGBA8 + D24S8 + Resolve）可选") + L": " + msaaDetail);
+
+    bool pipesOk = g_vs && g_ps && g_psCopy && g_psFur && g_psPattern && g_vs3d && g_ps3d && g_csProbe;
+    compatRecord(pipesOk, true, L"着色器阶段创建: 2D/Fur/Pattern/3D/Compute 着色器全部就绪");
+    bool res3dOk = g_3dReady && g_vs3d && g_ps3d && g_il3d && g_vb3d && g_ib3d && g_inst3d &&
+                   g_cb3d && g_dsv3d && g_rs3d;
+    compatRecord(res3dOk, true, L"3D 几何管线资源: 环面 VB/IB/实例缓冲/D24S8 深度/输入布局/光栅状态");
+
+    std::wstring csDetail;
+    bool csOk = probeComputeUav(csDetail);
+    compatRecord(csOk, true, std::wstring(L"Compute Shader 5.0 + StructuredBuffer UAV 回读") + L": " + csDetail);
+
+    HRESULT removed = g_device->GetDeviceRemovedReason();
+    if (FAILED(removed)) {
+        logf(L"[compat] ERROR 设备在体检期间报告异常: %s", formatHr(removed).c_str());
+    }
+    g_context->ClearState();
+    logf(L"[compat] ===== 驱动体检结果: PASS=%d WARN=%d FAIL=%d =====", g_compatPass, g_compatWarn, g_compatFail);
+    logf(L"[compat] 结论: %s", g_compatFail == 0
+         ? L"核心兼容性检查全部通过（WARN 为驱动未提供的可选能力）"
+         : L"存在核心兼容性失败（见上方 FAIL 行）");
 }
 
 static void resetWindowCounters(double now) {
@@ -1070,6 +1543,9 @@ static void resetStats() {
     g_adaptBestFps = 0.0;
     g_adaptWorstFps = 1e9;
     g_resGuardLogged = false;
+    g_compatPass = 0;
+    g_compatWarn = 0;
+    g_compatFail = 0;
     g_vramPasses = 0;
     g_vramErrors = 0;
     g_vramSeed = 0;
@@ -1091,10 +1567,10 @@ static void startTest() {
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试 (v3.1) ===");
-    logf(L"[config] 模式=市面主流压力测试组合 (真3D场景 + FurMark式烤机 + 3DMark式循环稳定性 + OCCT式3D变载 + 显存校验) 任务数=%d 预计=61.0s 输出=%ux%u 同步=Present(0,0)",
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v3.2) ===");
+    logf(L"[config] 模式=驱动适配性体检 + 市面主流压力测试组合 (D3D11能力查询/运行时探针 + 真3D场景 + FurMark式烤机 + 3DMark式循环稳定性 + OCCT式3D变载 + 显存校验) 任务数=%d 预计=63.0s 输出=%ux%u 同步=Present(0,0)",
          kTestTaskCount, g_backW, g_backH);
-    logLine(L"[task] 计划: 1 呈现检查(2s) → 2 3D场景(真3D网格 64实例，12s) → 3 循环稳定(3D场景 4轮×3s，≥97%通过，12s) → 4 自适变载(OCCT式3D实例数，8s) → 5 显存校验(4s) → 6 缩放切换(3s) → 7 甜甜圈(FurMark式，10s) → 8 持续烤机(10s)");
+    logLine(L"[task] 计划: 1 驱动体检(能力查询+格式/MSAA/Compute/UAV探针，2s) → 2 呈现检查(2s) → 3 3D场景(真3D网格 64实例，12s) → 4 循环稳定(3D场景 4轮×3s，≥97%通过，12s) → 5 自适变载(OCCT式3D实例数，8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(FurMark式，10s) → 9 持续烤机(10s)");
     logLine(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（120s 总时长保护）");
     flushLogFile();
     beginTask(0);
@@ -1173,12 +1649,21 @@ static void beginTask(int idx) {
     if (direct3D) {
         logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (3D 直绘+深度缓冲)",
              idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
+    } else if (d.kind == TK_CAPS) {
+        logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (能力查询+运行时探针)",
+             idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
     } else if (d.kind == TK_VRAM) {
         logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，输出=%ux%u (1024×1024 离屏校验)",
              idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_backW, g_backH);
     } else {
         logf(L"[task] (%d/%d) 开始: %s — %s，持续 %.1fs，渲染区=%ux%u",
              idx + 1, kTestTaskCount, d.name, d.desc, d.duration, g_renderW, g_renderH);
+    }
+    if (d.kind == TK_CAPS) {
+        g_compatPass = 0;
+        g_compatWarn = 0;
+        g_compatFail = 0;
+        runDriverCompatProbe();
     }
     if (g_main) InvalidateRect(g_main, nullptr, FALSE);
 }
@@ -1215,7 +1700,9 @@ static void completeTask(bool aborted) {
     r.adaptWorstFps = (g_adaptWorstFps > 1e8) ? 0.0 : g_adaptWorstFps;
 
     bool ok = !aborted && g_taskFrames > 0 && g_d3dOk;
-    if (d.kind == TK_LOOPS) {
+    if (d.kind == TK_CAPS) {
+        ok = ok && g_compatFail == 0 && g_compatPass >= 8;
+    } else if (d.kind == TK_LOOPS) {
         r.bestLoopFps = g_loopBest;
         r.worstLoopFps = (g_loopWorst > 1e8) ? 0.0 : g_loopWorst;
         r.stability = (g_loopBest > 0.0 && g_loopWorst < 1e8) ? (g_loopWorst / g_loopBest * 100.0) : 0.0;
@@ -1225,7 +1712,11 @@ static void completeTask(bool aborted) {
     }
     r.passed = ok;
 
-    if (d.kind == TK_LOOPS) {
+    if (d.kind == TK_CAPS) {
+        logf(L"[result] %d/%d %s %s: PASS=%d WARN=%d FAIL=%d 时长=%.2fs (核心项 FAIL=0 且 PASS≥8 通过)",
+             g_taskIndex + 1, kTestTaskCount, d.name, ok ? L"通过" : (aborted ? L"中止" : L"未通过"),
+             g_compatPass, g_compatWarn, g_compatFail, dur);
+    } else if (d.kind == TK_LOOPS) {
         logf(L"[result] %d/%d %s %s: 帧率稳定性=%.2f%% (最佳 %.2f FPS / 最差 %.2f FPS，循环 %d/%d，≥97%% 通过线) 时长=%.2fs",
              g_taskIndex + 1, kTestTaskCount, d.name, ok ? L"通过" : (aborted ? L"中止" : L"未通过"),
              r.stability, r.bestLoopFps, r.worstLoopFps, r.loopsDone, g_loopCount, dur);
@@ -1266,8 +1757,10 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     double stability = -1.0, bestLoop = 0.0, worstLoop = 0.0;
     double adaptBest = 0.0, adaptWorst = 0.0;
     bool hasAdapt = false;
+    bool hasCompat = false;
     int vramPasses = 0, vramErrors = 0;
     for (int i = 0; i < kTestTaskCount; ++i) {
+        if (g_taskResults[i].kind == TK_CAPS && g_taskResults[i].touched) hasCompat = true;
         if (g_taskResults[i].kind == TK_LOOPS && g_taskResults[i].touched) {
             stability = g_taskResults[i].stability;
             bestLoop = g_taskResults[i].bestLoopFps;
@@ -1306,6 +1799,10 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     if (vramPasses > 0 || vramErrors > 0) {
         logf(L"[summary] 显存校验: 通过=%d 次 错误像素=%d (逐像素回读比对)",
              vramPasses, vramErrors);
+    }
+    if (hasCompat) {
+        logf(L"[summary] 驱动适配性体检: PASS=%d WARN=%d FAIL=%d (详见 [compat] 行)",
+             g_compatPass, g_compatWarn, g_compatFail);
     }
     if (g_testCompleted) {
         logf(L"[verdict] 压力测试通过: %d/%d 项全部通过", g_testPassed, kTestTaskCount);
@@ -1558,6 +2055,13 @@ static void renderFrame() {
         g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_context->ClearRenderTargetView(g_rtv, clearColor);
         hr = g_swap->Present(0, 0);
+    } else if (g_curKind == TK_CAPS) {
+        D3D11_VIEWPORT vpCaps = {0.0f, 0.0f, (float)g_backW, (float)g_backH, 0.0f, 1.0f};
+        g_context->RSSetViewports(1, &vpCaps);
+        g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+        const float compatBg[4] = {0.025f, 0.055f, 0.07f, 1.0f};
+        g_context->ClearRenderTargetView(g_rtv, compatBg);
+        hr = g_swap->Present(0, 0);
     } else if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS || g_curKind == TK_ADAPTIVE) {
         hr = render3DScene(now, g_adaptInstances);
     } else if (g_curKind == TK_VRAM) {
@@ -1680,7 +2184,7 @@ static void renderFrame() {
     }
 
     double after = nowSec();
-    if (g_fractalFirst && g_curKind != TK_CLEAR && g_curKind != TK_VRAM) {
+    if (g_fractalFirst && g_curKind != TK_CLEAR && g_curKind != TK_CAPS && g_curKind != TK_VRAM) {
         logf(L"[stage] 首帧完成: Present=%s 首帧耗时=%.2f ms (含首次管线编译)",
              formatHr(hr).c_str(), (after - frameStart) * 1000.0);
         g_fractalFirst = false;
@@ -1731,7 +2235,9 @@ static void renderFrame() {
         double fps = (double)g_windowFrames / winSec;
         double avg = g_windowSumMs / (double)g_windowFrames;
         wchar_t modeInfo[48];
-        if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS || g_curKind == TK_ADAPTIVE) {
+        if (g_curKind == TK_CAPS) {
+            swprintf_s(modeInfo, L"mode=compat pass=%d fail=%d", g_compatPass, g_compatFail);
+        } else if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS || g_curKind == TK_ADAPTIVE) {
             swprintf_s(modeInfo, L"mode=3D inst=%d", g_adaptInstances);
         } else {
             swprintf_s(modeInfo, L"iter=%d", g_iterations);
@@ -2266,12 +2772,12 @@ static void paintTaskStrip(HDC dc) {
         swprintf_s(meta, L"已中止 · 完成 %d / %d", done, kTestTaskCount);
         metaColor = C_AMBER;
     } else {
-        swprintf_s(meta, L"共 %d 项 · 约 61 秒", kTestTaskCount);
+        swprintf_s(meta, L"共 %d 项 · 约 63 秒", kTestTaskCount);
     }
     RECT metaR = {titleR.right, sr.top, sr.right - S(2), sr.top + S(20)};
     drawTextIn(dc, meta, metaR, metaColor, g_fontSmall, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-    const int cols = 4;
+    const int cols = 5;
     const int gapX = S(8);
     const int gapY = S(6);
     int top = sr.top + S(25);
@@ -2451,6 +2957,8 @@ static void paintMain(HDC target, int w, int h) {
             swprintf_s(info, L"3D 场景 %u 实例 · 输出 %ux%u", k3dInstances, g_backW, g_backH);
         } else if (g_running && g_curKind == TK_ADAPTIVE) {
             swprintf_s(info, L"3D 变载 %d 实例 · 输出 %ux%u", g_adaptInstances, g_backW, g_backH);
+        } else if (g_running && g_curKind == TK_CAPS) {
+            swprintf_s(info, L"驱动体检 PASS %d · FAIL %d · 输出 %ux%u", g_compatPass, g_compatFail, g_backW, g_backH);
         } else if (g_running && (g_curKind == TK_FUR || g_curKind == TK_SUSTAINED)) {
             swprintf_s(info, L"毛绒圆环 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
         } else if (g_running && g_curKind == TK_VRAM) {
@@ -2623,7 +3131,7 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
         } else {
             wchar_t subText[128];
             drawTextIn(dc, L"等待开始测试", t1, C_TEXT, g_fontIdleTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            swprintf_s(subText, L"点击「开始测试」运行 %d 项 GPU 压力任务（含真 3D），约 61 秒后自动停止", kTestTaskCount);
+            swprintf_s(subText, L"点击「开始测试」运行 %d 项任务（驱动体检 + 真 3D 压力），约 63 秒后自动停止", kTestTaskCount);
             drawTextIn(dc, subText, t2, C_MUTED, g_fontSmall,
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
@@ -2633,7 +3141,7 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
     if (h > S(220)) {
         RECT footL = {rc.left + S(18), rc.bottom - S(30), rc.left + S(280), rc.bottom - S(12)};
         wchar_t leftText[96];
-        swprintf_s(leftText, L"压力测试 %d 项 · 约 61 秒 · 渲染上限 %ux%u", kTestTaskCount, kMaxRenderW, kMaxRenderH);
+        swprintf_s(leftText, L"驱动体检 + 压力测试 %d 项 · 约 63 秒 · 渲染上限 %ux%u", kTestTaskCount, kMaxRenderW, kMaxRenderH);
         drawTextIn(dc, leftText, footL, C_DIM, g_fontSmall, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         RECT footR = {rc.right - S(240), rc.bottom - S(30), rc.right - S(18), rc.bottom - S(12)};
         drawTextIn(dc, L"D3D11 · BGRA8 · PRESENT(0,0)", footR, C_DIM, g_fontMono,
@@ -3043,7 +3551,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v3.1",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v3.2",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -3069,7 +3577,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v3.1 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v3.2 (Windows ARM64 / D3D11)");
     SYSTEM_INFO si = {};
     GetNativeSystemInfo(&si);
     const wchar_t* arch = L"unknown";

@@ -610,7 +610,7 @@ static HRESULT createDepth3DTarget() {
     D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
     dv.Format = d.Format;
     dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-    dv.Texture2D.MipLevels = 1;
+    dv.Texture2D.MipSlice = 0;
     hr = g_device->CreateDepthStencilView(g_depth3dTex, &dv, &g_dsv3d);
     if (FAILED(hr)) { releaseDepth3D(); return hr; }
     return S_OK;

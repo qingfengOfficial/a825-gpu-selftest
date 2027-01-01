@@ -1369,11 +1369,10 @@ static void runDriverCompatProbe() {
         if (SUCCEEDED(dxgiDev->GetAdapter(&adapter)) && adapter) {
             DXGI_ADAPTER_DESC desc = {};
             if (SUCCEEDED(adapter->GetDesc(&desc))) {
-                logf(L"[compat] INFO DXGI: VendorId=0x%04X DeviceId=0x%04X SubSysId=0x%08X Revision=0x%04X DedicatedVRAM=%llu MB SharedSystem=%llu MB AdapterFlags=0x%X",
+                logf(L"[compat] INFO DXGI: VendorId=0x%04X DeviceId=0x%04X SubSysId=0x%08X Revision=0x%04X DedicatedVRAM=%llu MB SharedSystem=%llu MB",
                      desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision,
                      (unsigned long long)(desc.DedicatedVideoMemory / (1024ULL * 1024ULL)),
-                     (unsigned long long)(desc.SharedSystemMemory / (1024ULL * 1024ULL)),
-                     (unsigned)desc.Flags);
+                     (unsigned long long)(desc.SharedSystemMemory / (1024ULL * 1024ULL)));
             }
             LARGE_INTEGER umd = {};
             HRESULT uhr = adapter->CheckInterfaceSupport(__uuidof(ID3D11Device), &umd);

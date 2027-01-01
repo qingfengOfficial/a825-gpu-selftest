@@ -29,7 +29,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Pixel shader compile failed" }
           & $fxc.FullName /nologo /T ps_5_0 /E PSCopy /Fh src\shaders_ps_copy.h /Vn g_PSCopyShader src\shaders.hlsl
           if ($LASTEXITCODE -ne 0) { throw "Copy pixel shader compile failed" }
-          Get-Item src\shaders_vs.h, src\shaders_ps.h, src\shaders_ps_copy.h | Select-Object Name, Length
+          & $fxc.FullName /nologo /T ps_5_0 /E PSFur /Fh src\shaders_ps_fur.h /Vn g_PSFurShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Fur pixel shader compile failed" }
+          & $fxc.FullName /nologo /T ps_5_0 /E PSPattern /Fh src\shaders_ps_pattern.h /Vn g_PSPatternShader src\shaders.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "Pattern pixel shader compile failed" }
+          Get-Item src\shaders_vs.h, src\shaders_ps.h, src\shaders_ps_copy.h, src\shaders_ps_fur.h, src\shaders_ps_pattern.h | Select-Object Name, Length
 
       - name: Configure and build ARM64 (MSVC x64_arm64 + Ninja)
         shell: pwsh

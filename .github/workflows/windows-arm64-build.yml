@@ -29,6 +29,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Pixel shader compile failed" }
           Get-Item src\shaders_vs.h, src\shaders_ps.h | Select-Object Name, Length
 
+      - name: Debug toolchain
+        shell: pwsh
+        run: |
+          Write-Host "=== VS dirs ==="
+          Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -ErrorAction SilentlyContinue | Select-Object FullName
+          Get-ChildItem "C:\Program Files (x86)\Microsoft Visual Studio" -ErrorAction SilentlyContinue | Select-Object FullName
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) { & $vswhere -all -products * -format text }
+          Write-Host "=== where tools ==="
+          Get-Command cl,clang-cl,clang,clang++,lld-link,llvm-lib,cmake,ninja,msbuild -ErrorAction SilentlyContinue | Select-Object Name, Source | Format-Table -AutoSize
+          Write-Host "=== LLVM ==="
+          Get-ChildItem "C:\Program Files\LLVM\bin" -ErrorAction SilentlyContinue | Select-Object -First 5 Name
+          Write-Host "=== SDK libs ==="
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Lib" -ErrorAction SilentlyContinue | Select-Object Name
+
       - name: Configure CMake (ARM64)
         shell: pwsh
         run: |

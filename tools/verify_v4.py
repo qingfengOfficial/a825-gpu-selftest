@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.15 (v4.15 CPU+GPU joint stress toggle/threads layered on v4.14 per-second CPU usage telemetry, v4.13 borderless fullscreen + full-resolution fullscreen test render and v4.12 driver/KGSL diagnostic logging and v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.16 (v4.16 fullscreen FPS HUD + AnTuTu-style heavy load scenes, v4.15 CPU+GPU joint stress toggle/threads layered on v4.14 per-second CPU usage telemetry, v4.13 borderless fullscreen + full-resolution fullscreen test render and v4.12 driver/KGSL diagnostic logging and v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.15" in main, "main.cpp missing v4.15 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.15)" in main, "main.cpp missing v4.15 start log")
+check("A825 GPU 渲染自测 v4.16" in main, "main.cpp missing v4.16 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.16)" in main, "main.cpp missing v4.16 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.15.0.0"' in rc and '"ProductVersion", "4.15.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.15.0.0")
-check("FILEVERSION 4,15,0,0" in rc and "PRODUCTVERSION 4,15,0,0" in rc, "app.rc fixed FILEVERSION is not 4,15,0,0")
+check('"FileVersion", "4.16.0.0"' in rc and '"ProductVersion", "4.16.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.16.0.0")
+check("FILEVERSION 4,16,0,0" in rc and "PRODUCTVERSION 4,16,0,0" in rc, "app.rc fixed FILEVERSION is not 4,16,0,0")
 
 # v4.12: driver constraint log + KGSL frequency sampling added to the self-test log.
 check("v4.12 诊断日志增强" in main, "v4.12 diagnostic logging log line missing")
@@ -96,6 +96,57 @@ check("联合压力=%s" in main, "v4.15 [config] joint token missing")
 check("if (vk == 'J')" in main, "v4.15 J shortcut missing")
 check("PtInRect(&g_taskJointToggleRect, pt)" in main, "v4.15 toggle click hit test missing")
 check("v4.15 CPU+GPU 联合压力" in main, "v4.15 startup UI log line missing")
+
+
+# v4.16: fullscreen HUD (FPS / frame count / current task) + AnTuTu-style heavy scenes.
+check("v4.16 fullscreen HUD" in main, "v4.16 HUD block comment missing")
+for token, msg in [
+    ("static ID3D11Texture2D* g_hudTex", "v4.16 HUD texture global missing"),
+    ("static ID3D11ShaderResourceView* g_hudSrv", "v4.16 HUD SRV global missing"),
+    ("static ID3D11BlendState* g_hudBlend", "v4.16 HUD blend global missing"),
+    ("static HDC g_hudDC", "v4.16 HUD GDI DIB global missing"),
+    ("static void releaseHudResources()", "v4.16 releaseHudResources missing"),
+    ("static bool ensureHudResources()", "v4.16 ensureHudResources missing"),
+    ("static void updateHudTexture()", "v4.16 updateHudTexture missing"),
+    ("static void resetHudState()", "v4.16 resetHudState missing"),
+    ("static void drawHudOverlay()", "v4.16 drawHudOverlay missing"),
+    ("ensureHudResources()) {", "v4.16 HUD init call missing"),
+    ("resetHudState();", "v4.16 HUD reset call missing"),
+    ("[hud] 全屏帧数 HUD 已启用", "v4.16 [hud] log line missing"),
+    ("D3D11_BLEND_SRC_ALPHA", "v4.16 HUD alpha blend missing"),
+    ("CreateDIBSection(g_hudDC", "v4.16 HUD DIB section creation missing"),
+    ("D3D11_USAGE_DYNAMIC", "v4.16 HUD dynamic texture missing"),
+    ("g_hudFpsShown = fps;", "v4.16 HUD per-second FPS update missing"),
+    ("g_hudCostMs > 0.0", "v4.16 HUD cost exclusion missing"),
+    ("g_context->Map(g_hudTex, 0, D3D11_MAP_WRITE_DISCARD", "v4.16 HUD texture upload missing"),
+    ("DT_END_ELLIPSIS | DT_NOPREFIX", "v4.16 HUD text ellipsis missing"),
+    ("L\"FPS %.1f   帧 %llu   %02d/%d %s%s\"", "v4.16 HUD FPS/frame/task format missing"),
+    ("if (ts > 2.0) ts = 2.0;", "v4.16 renderScale 2.0 cap missing"),
+    ("v4.16 全屏帧数 HUD + 高负载重载场景", "v4.16 startup UI log line missing"),
+]:
+    check(token in main, msg)
+check(main.count("drawHudOverlay();") >= 6, "v4.16 HUD draw call missing before Present")
+check("releaseHudResources();" in main[main.index("static void cleanupD3D()"):main.index("static HRESULT createRenderTarget()")], "v4.16 cleanupD3D missing releaseHudResources")
+check("v4.16 fullscreen HUD" in main and "v4.16 high-load: volumetric cloud layer" in hlsl, "v4.16 heavy scene comments missing")
+for token, msg in [
+    ("[loop] for (int i = 0; i < 64; i++)\n    {\n        float h = RayMap(ro + rd * t);", "v4.16 Raymarch 64-step shadow missing"),
+    ("[loop] for (int k = 0; k < 192; k++)\n    {\n        steps = k;\n        float d = RayMap(ro + rd * t);", "v4.16 Raymarch 192-step loop missing"),
+    ("[loop] for (int i = 0; i < 16; i++)\n    {\n        tmid = lerp(tm, tx, hm / (hm - hx));", "v4.16 Ocean 16-step trace missing"),
+    ("OcnClouds(ro, rd, sky)", "v4.16 Ocean volumetric cloud call missing"),
+    ("[loop] for (int i = 0; i < 24; i++)\n    {\n        float3 p = ro + rd * t + float3(g_time * 0.8", "v4.16 Ocean 24-step cloud loop missing"),
+    ("[loop] for (int i = 0; i < 12; i++)\n    {\n        r = length(z);", "v4.16 Mandelbulb 12 iterations missing"),
+    ("[loop] for (int k = 0; k < 140; k++)", "v4.16 Nebula 140-step loop missing"),
+    ("t += 0.10;\n        if (trans < 0.02 || t > 13.5) break;", "v4.16 Nebula 0.10 step missing"),
+    ("[loop] for (int i = 0; i < 44; i++)\n    {\n        float h = SpMap(ro + rd * t).x;", "v4.16 Space 44-step shadow missing"),
+    ("[loop] for (int i = 0; i < 200; i++)\n    {\n        float2 r = SpMap(ro + rd * t);", "v4.16 Space 200-step loop missing"),
+    ("[loop] for (int i = 0; i < 280; i++)\n    {\n        float2 r = CtMap(ro + rd * t);", "v4.16 City 280-step loop missing"),
+    ("[loop] for (int i = 0; i < 36; i++)\n    {\n        float h = CtMapOcc(ro + rd * t);", "v4.16 City 36-step shadow missing"),
+]:
+    check(token in hlsl, msg)
+for name in ["光追极限", "海岸极限", "分形极限", "星云极限", "行星极限", "霓虹极限"]:
+    check(f'L"{name}"' in main, f"v4.16 missing heavy task name {name}")
+check('TK_CITY, 0, 1.25f, 8.0f, false' in main, "v4.16 City 1.25x supersample missing")
+check("安兔兔" in main and "安兔兔" in readme, "v4.16 AnTuTu reference note missing")
 
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
@@ -494,11 +545,11 @@ for token, msg in [
     ("L\"就绪 · 预览输出 %ux%u\"", "main.cpp missing idle viewport caption"),
 ]:
     check(token in main, msg)
-for scene in ["光线步进", "海洋渲染", "分形灯泡", "深空星云", "太空行星", "霓虹城市"]:
+for scene in ["光追极限", "海岸极限", "分形极限", "星云极限", "行星极限", "霓虹极限"]:
     check(f'L"{scene} · 渲染区 %ux%u' in main, f"main.cpp viewport caption missing {scene}")
 for kind in ["TK_RAYMARCH", "TK_OCEAN", "TK_MANDELBULB", "TK_NEBULA", "TK_SPACE", "TK_CITY"]:
     check(kind in main, f"main.cpp missing TaskKind {kind}")
-for name in ["光线步进", "海洋渲染", "分形灯泡", "深空星云", "太空行星", "霓虹城市"]:
+for name in ["光追极限", "海岸极限", "分形极限", "星云极限", "行星极限", "霓虹极限"]:
     check(f'L"{name}"' in main, f"main.cpp missing task name {name}")
 check("kTotalGuardSeconds = 240.0" in main, "main.cpp guard is not 240s")
 check("totalTaskSeconds()" in main, "main.cpp does not compute total task seconds")
@@ -584,4 +635,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.15 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.16 source checks passed")

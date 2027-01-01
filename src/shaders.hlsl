@@ -309,7 +309,7 @@ float3 RayCalcN(float3 p)
 float RayShadow(float3 ro, float3 rd)
 {
     float res = 1.0, t = 0.05;
-    [loop] for (int i = 0; i < 32; i++)
+    [loop] for (int i = 0; i < 64; i++)
     {
         float h = RayMap(ro + rd * t);
         if (h < 0.001) return 0.0;
@@ -332,7 +332,7 @@ float4 PSRaymarch(VSOut i) : SV_TARGET
     float3 rd = normalize(uv.x * rt + uv.y * up + 1.7 * fw);
     float t = 0.0;
     int steps = 0;
-    [loop] for (int k = 0; k < 96; k++)
+    [loop] for (int k = 0; k < 192; k++)
     {
         steps = k;
         float d = RayMap(ro + rd * t);
@@ -430,10 +430,10 @@ float OcnMap(float3 p, int iter)
 
 float3 OcnNormal(float3 p, float eps)
 {
-    float h = OcnMap(p, 5);
+    float h = OcnMap(p, 8);
     float3 n;
-    n.x = OcnMap(float3(p.x + eps, p.y, p.z), 5) - h;
-    n.z = OcnMap(float3(p.x, p.y, p.z + eps), 5) - h;
+    n.x = OcnMap(float3(p.x + eps, p.y, p.z), 8) - h;
+    n.z = OcnMap(float3(p.x, p.y, p.z + eps), 8) - h;
     n.y = eps;
     return normalize(n);
 }
@@ -455,19 +455,54 @@ float3 OcnColor(float3 p, float3 n, float3 l, float3 eye, float3 dist)
 float OcnHeightTrace(float3 ro, float3 rd, out float3 p)
 {
     float tm = 0.0, tx = 1000.0;
-    float hx = OcnMap(ro + rd * tx, 3);
+    float hx = OcnMap(ro + rd * tx, 6);
     if (hx > 0.0) { p = ro + rd * tx; return tx; }
-    float hm = OcnMap(ro + rd * tm, 3);
+    float hm = OcnMap(ro + rd * tm, 6);
     float tmid = 0.0;
-    [loop] for (int i = 0; i < 8; i++)
+    [loop] for (int i = 0; i < 16; i++)
     {
         tmid = lerp(tm, tx, hm / (hm - hx));
         p = ro + rd * tmid;
-        float hmid = OcnMap(p, 3);
+        float hmid = OcnMap(p, 6);
         if (hmid < 0.0) { tx = tmid; hx = hmid; }
         else { tm = tmid; hm = hmid; }
     }
     return tmid;
+}
+
+
+// v4.16 high-load: volumetric cloud layer over the sea (AnTuTu-style heavy coast scene).
+float OcnCloudNoise(float3 p)
+{
+    float n = OcnNoise(p.xz * 0.35 + p.y * 0.2);
+    n += 0.5 * OcnNoise(p.xz * 0.8 - p.y * 0.1 + 11.0);
+    n += 0.25 * OcnNoise(p.xz * 1.7 + 3.0);
+    return saturate(n * 0.5 + 0.55);
+}
+
+float3 OcnClouds(float3 ro, float3 rd, float3 sky)
+{
+    if (rd.y <= 0.02) return sky;
+    float t0 = (6.0 - ro.y) / rd.y;
+    float t1 = (16.0 - ro.y) / rd.y;
+    if (t0 < 0.0) t0 = 0.0;
+    if (t1 <= t0) return sky;
+    const float steps = 24.0;
+    float dt = (t1 - t0) / steps;
+    float jit = OcnHash(ro.xz * 13.7 + g_time * 0.1) * dt;
+    float t = t0 + jit;
+    float acc = 0.0;
+    [loop] for (int i = 0; i < 24; i++)
+    {
+        float3 p = ro + rd * t + float3(g_time * 0.8, 0.0, g_time * 0.35);
+        float d = OcnCloudNoise(p);
+        acc += saturate((d - 0.46) * 2.4) * dt;
+        t += dt;
+    }
+    float dens = saturate(acc * 0.11);
+    float3 cloudCol = lerp(float3(0.55, 0.62, 0.74), float3(1.0, 0.92, 0.78),
+                           saturate(rd.y * 1.4 + 0.15));
+    return lerp(sky, cloudCol, dens * 0.72 * saturate(rd.y * 4.0));
 }
 
 float4 PSOcean(VSOut i) : SV_TARGET
@@ -484,6 +519,7 @@ float4 PSOcean(VSOut i) : SV_TARGET
     float3 l = normalize(float3(0.0, 0.5, 0.85));
     float3 sky = OcnSkyCol(rd);
     sky += float3(1.0, 0.85, 0.55) * pow(saturate(dot(rd, l)), 900.0) * 1.5;
+    sky = OcnClouds(ro, rd, sky);
     float3 col = sky;
     if (rd.y < 0.0)
     {
@@ -506,7 +542,7 @@ float BulbDemb(float3 pos, out float trap)
     float3 z = pos;
     float dr = 1.0, r = 0.0;
     trap = 1e10;
-    [loop] for (int i = 0; i < 7; i++)
+    [loop] for (int i = 0; i < 12; i++)
     {
         r = length(z);
         if (r > 2.0) break;
@@ -547,7 +583,7 @@ float4 PSMandelbulb(VSOut i) : SV_TARGET
     float t = 0.0, trap = 0.0;
     bool hit = false;
     int steps = 0;
-    [loop] for (int k = 0; k < 96; k++)
+    [loop] for (int k = 0; k < 192; k++)
     {
         steps = k;
         float tr;
@@ -698,7 +734,7 @@ float4 PSNebula(VSOut i) : SV_TARGET
     float trans = 1.0;
     float jit = NebH21(uv * float2(813.0, 477.0) + frac(g_time * 0.7));
     float t = 1.2 + jit * 0.2;
-    [loop] for (int k = 0; k < 62; k++)
+    [loop] for (int k = 0; k < 140; k++)
     {
         float3 p = ro + rd * t;
         float gas, dust, temp;
@@ -715,7 +751,7 @@ float4 PSNebula(VSOut i) : SV_TARGET
             float ab = gas * 0.28 + dust * 1.7;
             trans *= exp(-ab * 0.205);
         }
-        t += 0.205;
+        t += 0.10;
         if (trans < 0.02 || t > 13.5) break;
     }
     float3 col = NebBg(rd) * trans + acc;
@@ -793,7 +829,7 @@ float3 SpNrm(float3 p)
 float SpShadow(float3 ro, float3 rd)
 {
     float res = 1.0, t = 0.1;
-    [loop] for (int i = 0; i < 22; i++)
+    [loop] for (int i = 0; i < 44; i++)
     {
         float h = SpMap(ro + rd * t).x;
         if (h < 0.003) return 0.0;
@@ -808,7 +844,7 @@ float SpMarch(float3 ro, float3 rd, out float mid)
 {
     float t = 0.0;
     mid = -1.0;
-    [loop] for (int i = 0; i < 90; i++)
+    [loop] for (int i = 0; i < 200; i++)
     {
         float2 r = SpMap(ro + rd * t);
         if (r.x < 0.002) { mid = r.y; return t; }
@@ -1044,7 +1080,7 @@ float CtMarch(float3 ro, float3 rd, out float mid)
 {
     float t = 0.02;
     mid = -1.0;
-    [loop] for (int i = 0; i < 180; i++)
+    [loop] for (int i = 0; i < 280; i++)
     {
         float2 r = CtMap(ro + rd * t);
         if (r.x < 0.003 * t + 0.0018) { mid = r.y; return t; }
@@ -1077,7 +1113,7 @@ float CtMapOcc(float3 p)
 float CtShad(float3 ro, float3 rd, float mx)
 {
     float res = 1.0, t = 0.12;
-    [loop] for (int i = 0; i < 20; i++)
+    [loop] for (int i = 0; i < 36; i++)
     {
         float h = CtMapOcc(ro + rd * t);
         if (h < 0.004) return 0.0;

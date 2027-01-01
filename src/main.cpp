@@ -140,12 +140,12 @@ static const TestTaskDef kTestTasks[] = {
     {L"缩放切换", L"离屏渲染区 100% ↔ 50% 切换 + PSCopy 拉伸",            TK_SCALING,  12, 1.0f, 3.0f,  true},
     {L"甜甜圈",   L"FurMark 式光线步进毛绒圆环单次烤机",                   TK_FUR,      0,  1.0f, 10.0f, false},
     {L"持续烤机", L"FurMark 式持续高负载烤机",                             TK_SUSTAINED,0,  1.0f, 10.0f, false},
-    {L"光线步进", L"三方场景移植：SDF 环面/球体光线步进 + 软阴影 + AO",     TK_RAYMARCH, 0,  1.0f, 8.0f,  false},
-    {L"海洋渲染", L"三方场景移植：海面高度场二分步进 + 菲涅尔反射 + 高光", TK_OCEAN,    0,  1.0f, 8.0f,  false},
-    {L"分形灯泡", L"三方场景移植：8 次幂 Mandelbulb 光线步进 + 轨道陷阱着色", TK_MANDELBULB, 0, 1.0f, 8.0f, false},
-    {L"深空星云", L"三方场景移植：体积发射/吸收星云 62 步 + 尘埃带 + 星点", TK_NEBULA,   0,  1.0f, 8.0f,  false},
-    {L"太空行星", L"三方场景移植：程序化行星/卫星 + 金属球反射 + 星空",     TK_SPACE,    0,  1.0f, 8.0f,  false},
-    {L"霓虹城市", L"三方场景移植：夜景城市 SDF + 亮窗霓虹 + 湿路反射 + 雨", TK_CITY,     0,  1.0f, 8.0f,  false},
+    {L"光追极限", L"重载场景（安兔兔式思路）：192 步 SDF 光线步进 + 64 步软阴影 + AO 极限压力", TK_RAYMARCH, 0, 1.0f, 8.0f, false},
+    {L"海岸极限", L"重载场景（安兔兔式思路）：24 步体积云 + 16 次海面高度二分 + 8 层 FBM 法线/菲涅尔反射", TK_OCEAN, 0, 1.0f, 8.0f, false},
+    {L"分形极限", L"重载场景（安兔兔式思路）：12 次幂 Mandelbulb 192 步光线步进 + 轨道陷阱着色", TK_MANDELBULB, 0, 1.0f, 8.0f, false},
+    {L"星云极限", L"重载场景（安兔兔式思路）：140 步细采样体积发射/吸收星云 + 双频 FBM 尘埃带", TK_NEBULA, 0, 1.0f, 8.0f, false},
+    {L"行星极限", L"重载场景（安兔兔式思路）：200 步行星/卫星光线步进 + 44 步软阴影 + 金属球反射", TK_SPACE, 0, 1.0f, 8.0f, false},
+    {L"霓虹极限", L"重载场景（安兔兔式思路）：280 步 SDF 夜景城市 + 36 步阴影 + 湿路反射 + 1.25× 超采样", TK_CITY, 0, 1.25f, 8.0f, false},
 };
 static const int kTestTaskCount = (int)(sizeof(kTestTasks) / sizeof(kTestTasks[0]));
 
@@ -355,6 +355,24 @@ static ID3D11PixelShader* g_psMandelbulb = nullptr;
 static ID3D11PixelShader* g_psNebula = nullptr;
 static ID3D11PixelShader* g_psSpace = nullptr;
 static ID3D11PixelShader* g_psCity = nullptr;
+// v4.16: fullscreen HUD (FPS / frame count / current task) drawn over the 3D test picture.
+static ID3D11Texture2D* g_hudTex = nullptr;
+static ID3D11ShaderResourceView* g_hudSrv = nullptr;
+static ID3D11BlendState* g_hudBlend = nullptr;
+static HDC g_hudDC = nullptr;
+static HBITMAP g_hudBmp = nullptr;
+static HGDIOBJ g_hudOldBmp = nullptr;
+static void* g_hudBits = nullptr;
+static HFONT g_hudFont = nullptr;
+static int g_hudTexW = 0;
+static int g_hudTexH = 0;
+static int g_hudFontPx = 0;
+static bool g_hudDirty = true;
+static double g_hudFpsShown = 0.0;
+static unsigned long long g_hudFramesShown = 0;
+static int g_hudTaskShown = 0;
+static bool g_hudJointShown = false;
+static double g_hudCostMs = 0.0;
 static ID3D11VertexShader* g_vs3d = nullptr;
 static ID3D11PixelShader* g_ps3d = nullptr;
 static ID3D11ComputeShader* g_csProbe = nullptr;
@@ -1045,6 +1063,197 @@ static void showToast(const std::wstring& text) {
     if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
+// ---------------- v4.16 fullscreen HUD ----------------
+// D3D11 texture HUD: GDI draws a compact translucent strip into a cached 32-bit DIB,
+// then uploads it into a dynamic BGRA texture and blits it over the backbuffer with
+// the existing fullscreen-triangle VS + PSCopy + alpha blend. Refresh is 1 Hz (matching
+// [stat]); its CPU cost is subtracted from the next frame interval so the benchmark
+// numbers keep measuring the GPU scene, not the HUD.
+static void releaseHudResources() {
+    if (g_hudSrv) { g_hudSrv->Release(); g_hudSrv = nullptr; }
+    if (g_hudTex) { g_hudTex->Release(); g_hudTex = nullptr; }
+    if (g_hudBlend) { g_hudBlend->Release(); g_hudBlend = nullptr; }
+    if (g_hudDC) {
+        if (g_hudOldBmp) { SelectObject(g_hudDC, g_hudOldBmp); g_hudOldBmp = nullptr; }
+        if (g_hudBmp) { DeleteObject(g_hudBmp); g_hudBmp = nullptr; }
+        DeleteDC(g_hudDC);
+        g_hudDC = nullptr;
+    }
+    if (g_hudFont) { DeleteObject(g_hudFont); g_hudFont = nullptr; }
+    g_hudBits = nullptr;
+    g_hudTexW = 0;
+    g_hudTexH = 0;
+    g_hudFontPx = 0;
+    g_hudDirty = true;
+}
+
+static bool ensureHudResources() {
+    if (!g_device || !g_context) return false;
+    int margin = std::max(12, S(10));
+    int availW = std::max(200, (int)g_backW - margin * 2);
+    int availH = std::max(30, (int)g_backH - margin * 2);
+    int baseW = std::max(400, S(420));
+    int w = std::min(availW, std::min(1080, baseW));
+    int h = std::min(availH, std::min(128, std::max(40, std::min(S(46), (int)g_backH / 10))));
+    if (w < 64) w = 64;
+    if (h < 24) h = 24;
+    if (g_hudTex && g_hudSrv && g_hudBlend && g_hudDC && g_hudFont && g_hudTexW == w && g_hudTexH == h)
+        return true;
+    releaseHudResources();
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;  // top-down DIB
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    g_hudDC = CreateCompatibleDC(nullptr);
+    if (!g_hudDC) return false;
+    g_hudBmp = CreateDIBSection(g_hudDC, &bmi, DIB_RGB_COLORS, &g_hudBits, nullptr, 0);
+    if (!g_hudBmp || !g_hudBits) { releaseHudResources(); return false; }
+    g_hudOldBmp = SelectObject(g_hudDC, g_hudBmp);
+
+    g_hudFontPx = std::max(14, (int)(h * 0.40f));
+    g_hudFont = CreateFontW(-g_hudFontPx, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    if (!g_hudFont) {
+        g_hudFont = CreateFontW(-g_hudFontPx, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, nullptr);
+    }
+
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DYNAMIC;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_device->CreateTexture2D(&td, nullptr, &g_hudTex))) { releaseHudResources(); return false; }
+    if (FAILED(g_device->CreateShaderResourceView(g_hudTex, nullptr, &g_hudSrv))) { releaseHudResources(); return false; }
+
+    D3D11_BLEND_DESC bd = {};
+    bd.RenderTarget[0].BlendEnable = TRUE;
+    bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(g_device->CreateBlendState(&bd, &g_hudBlend))) { releaseHudResources(); return false; }
+
+    g_hudTexW = w;
+    g_hudTexH = h;
+    g_hudDirty = true;
+    return true;
+}
+
+static void updateHudTexture() {
+    if (!g_hudDC || !g_hudBits || !g_hudTex || !g_context || g_hudTexW <= 0 || g_hudTexH <= 0) return;
+    double t0 = nowSec();
+    const int W = g_hudTexW;
+    const int H = g_hudTexH;
+    unsigned char* px = (unsigned char*)g_hudBits;
+    // BGRA bytes: panel RGB(8,13,10) with alpha 212; left accent bar RGB(255,138,61).
+    const int barW = std::max(3, H / 12);
+    for (int y = 0; y < H; ++y) {
+        unsigned char* row = px + (size_t)y * (size_t)W * 4;
+        for (int x = 0; x < W; ++x) {
+            if (x < barW) {
+                row[x * 4 + 0] = 61; row[x * 4 + 1] = 138; row[x * 4 + 2] = 255; row[x * 4 + 3] = 255;
+            } else {
+                row[x * 4 + 0] = 10; row[x * 4 + 1] = 13; row[x * 4 + 2] = 8; row[x * 4 + 3] = 212;
+            }
+        }
+    }
+    HGDIOBJ oldFont = g_hudFont ? SelectObject(g_hudDC, g_hudFont) : nullptr;
+    SetBkMode(g_hudDC, TRANSPARENT);
+    int padL = barW + std::max(10, H / 5);
+    int padR = std::max(8, H / 7);
+    RECT tr = {padL, 0, W - padR, H};
+    wchar_t line[224];
+    int taskIdx = g_hudTaskShown;
+    if (taskIdx < 0 || taskIdx >= kTestTaskCount) taskIdx = 0;
+    const wchar_t* taskName = kTestTasks[taskIdx].name;
+    if (g_hudFpsShown > 0.0) {
+        swprintf_s(line, L"FPS %.1f   帧 %llu   %02d/%d %s%s",
+                   g_hudFpsShown, g_hudFramesShown, taskIdx + 1, kTestTaskCount, taskName,
+                   g_hudJointShown ? L"  联合" : L"");
+    } else {
+        swprintf_s(line, L"FPS --   帧 %llu   %02d/%d %s%s",
+                   g_hudFramesShown, taskIdx + 1, kTestTaskCount, taskName,
+                   g_hudJointShown ? L"  联合" : L"");
+    }
+    SetTextColor(g_hudDC, RGB(238, 244, 238));
+    DrawTextW(g_hudDC, line, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (oldFont) SelectObject(g_hudDC, oldFont);
+    // GDI writes BGRX and may zero the alpha byte; restore alpha so bg blends and text stays opaque.
+    for (int y = 0; y < H; ++y) {
+        unsigned char* row = px + (size_t)y * (size_t)W * 4;
+        for (int x = 0; x < W; ++x) {
+            unsigned char b = row[x * 4 + 0], g = row[x * 4 + 1], r = row[x * 4 + 2];
+            bool isBg = (r == 8 && g == 13 && b == 10);
+            row[x * 4 + 3] = isBg ? 212 : 255;
+        }
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(g_context->Map(g_hudTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        for (int y = 0; y < H; ++y) {
+            memcpy((unsigned char*)mapped.pData + (size_t)y * mapped.RowPitch,
+                   px + (size_t)y * (size_t)W * 4, (size_t)W * 4);
+        }
+        g_context->Unmap(g_hudTex, 0);
+    }
+    g_hudDirty = false;
+    g_hudCostMs += (nowSec() - t0) * 1000.0;
+}
+
+static void resetHudState() {
+    g_hudFpsShown = 0.0;
+    g_hudFramesShown = (unsigned long long)g_frames;
+    g_hudTaskShown = g_taskIndex >= 0 ? g_taskIndex : 0;
+    g_hudJointShown = g_jointStress;
+    g_hudCostMs = 0.0;
+    g_hudDirty = true;
+}
+
+static void drawHudOverlay() {
+    if (!g_fullscreenTest || !g_context || !g_rtv || !g_hudTex || !g_hudSrv || !g_hudBlend ||
+        !g_vs || !g_psCopy || !g_samp || g_hudTexW <= 0 || g_hudTexH <= 0) return;
+    if (g_hudDirty) updateHudTexture();
+    if (!g_hudSrv) return;
+    double t0 = nowSec();
+    int margin = std::max(12, S(10));
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = (float)margin;
+    vp.TopLeftY = (float)margin;
+    vp.Width = (float)g_hudTexW;
+    vp.Height = (float)g_hudTexH;
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+    g_context->RSSetViewports(1, &vp);
+    g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+    g_context->IASetInputLayout(nullptr);
+    g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_context->VSSetShader(g_vs, nullptr, 0);
+    g_context->PSSetShader(g_psCopy, nullptr, 0);
+    ID3D11ShaderResourceView* srv = g_hudSrv;
+    g_context->PSSetShaderResources(0, 1, &srv);
+    g_context->PSSetSamplers(0, 1, &g_samp);
+    g_context->OMSetBlendState(g_hudBlend, nullptr, 0xffffffff);
+    g_context->Draw(3, 0);
+    g_context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    g_context->PSSetShaderResources(0, 1, &nullSrv);
+    g_hudCostMs += (nowSec() - t0) * 1000.0;
+}
+
 // ---------------- D3D11 ----------------
 static void releaseOffscreen() {
     if (g_offSrv) { g_offSrv->Release(); g_offSrv = nullptr; }
@@ -1333,6 +1542,7 @@ static void cleanupD3D() {
     release3DResources();
     releaseOffscreen();
     releaseVramResources();
+    releaseHudResources();
     if (g_cb) { g_cb->Release(); g_cb = nullptr; }
     if (g_csProbe) { g_csProbe->Release(); g_csProbe = nullptr; }
     if (g_psPattern) { g_psPattern->Release(); g_psPattern = nullptr; }
@@ -1398,7 +1608,7 @@ static void updateRenderSize() {
                                  (double)kMaxRenderH / (double)bh));
     double ts = (double)g_taskScale;
     if (ts < 0.25) ts = 0.25;
-    if (ts > 1.0) ts = 1.0;
+    if (ts > 2.0) ts = 2.0;
     scale *= ts;
     g_renderW = std::max<UINT>(1, (UINT)(bw * scale));
     g_renderH = std::max<UINT>(1, (UINT)(bh * scale));
@@ -1680,6 +1890,13 @@ static void enterFullscreenTestMode() {
     }
     logf(L"[fullscreen] 测试画面已铺满整屏: 输出=%ux%u 离屏/3D 渲染区=%ux%u (原生像素，取消 960×540 上限)",
          g_backW, g_backH, g_renderW, g_renderH);
+    if (g_d3dOk && ensureHudResources()) {
+        resetHudState();
+        logf(L"[hud] 全屏帧数 HUD 已启用: 左上角 %dx%d（FPS/帧数/当前任务，每秒刷新，绘制开销不计入帧耗时）",
+             g_hudTexW, g_hudTexH);
+    } else {
+        logLine(L"[warn] [hud] 全屏帧数 HUD 初始化失败，本次测试继续但全屏画面不显示帧数");
+    }
 }
 
 static void exitFullscreenTestMode(bool allowD3d) {
@@ -2245,11 +2462,11 @@ static void startTest() {
     resetCpuSampler();
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.15) ===");
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.16) ===");
     logLine(L"[ui] 测试期全屏渲染：挂起主窗口整窗重绘与局部遥测刷新，任务边界不再绘制仪表盘；3D 画面独占整屏并按原生像素渲染");
     logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 测试全屏=1 联合压力=%s 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH, g_jointStress ? L"开" : L"关");
-    logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
+    logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光追极限(8s) → 11 海岸极限(8s) → 12 分形极限(8s) → 13 星云极限(8s) → 14 行星极限(8s) → 15 霓虹极限(8s)");
     logf(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（%.0fs 总时长保护）", kTotalGuardSeconds);
     logLine(L"[thirdparty] 任务 10–15 场景移植自 AIO-Graphics-Test v2.5.1 (Apache-2.0, Copyright 2026 The412Banner)，详见 THIRD_PARTY_NOTICES.md");
     ingestDriverLogs(L"开始测试");
@@ -2319,6 +2536,11 @@ static void beginTask(int idx) {
     g_vramPasses = 0;
     g_vramErrors = 0;
     if (g_d3dOk) applyTaskRenderSize();
+    g_hudFpsShown = 0.0;
+    g_hudTaskShown = idx;
+    g_hudFramesShown = (unsigned long long)g_frames;
+    g_hudJointShown = g_jointStress;
+    g_hudDirty = true;
 
     if (d.kind == TK_VRAM) {
         HRESULT vhr = createVramResources();
@@ -2684,6 +2906,7 @@ static HRESULT render3DScene(double now, int instanceCount) {
     if (g_fractalFirst) logf(L"[stage] 首帧: 提交 3D 场景 DrawIndexedInstanced(%u 实例 × %u 三角形)…", (unsigned)instanceCount, g_indexCount3d / 3);
     g_context->DrawIndexedInstanced(g_indexCount3d, (UINT)instanceCount, 0, 0, 0);
     if (g_fractalFirst) logLine(L"[stage] 首帧: 3D 场景 Draw 已提交，调用 Present(0,0)…");
+    drawHudOverlay();
     HRESULT hr = g_swap->Present(0, 0);
     // Leave 2D fullscreen tasks with a clean input-assembler / rasterizer state.
     g_context->IASetInputLayout(nullptr);
@@ -2731,6 +2954,10 @@ static void renderFrame() {
 
     if (g_havePrev) {
         double ms = (now - g_prevFrameTime) * 1000.0;
+        if (g_hudCostMs > 0.0) {
+            ms -= g_hudCostMs;
+            g_hudCostMs = 0.0;
+        }
         if (ms < 0.0) ms = 0.0;
         g_windowFrames++;
         g_frames++;
@@ -2786,6 +3013,7 @@ static void renderFrame() {
     if (g_curKind == TK_CLEAR) {
         g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_context->ClearRenderTargetView(g_rtv, clearColor);
+        drawHudOverlay();
         hr = g_swap->Present(0, 0);
     } else if (g_curKind == TK_CAPS) {
         D3D11_VIEWPORT vpCaps = {0.0f, 0.0f, (float)g_backW, (float)g_backH, 0.0f, 1.0f};
@@ -2793,6 +3021,7 @@ static void renderFrame() {
         g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
         const float compatBg[4] = {0.025f, 0.055f, 0.07f, 1.0f};
         g_context->ClearRenderTargetView(g_rtv, compatBg);
+        drawHudOverlay();
         hr = g_swap->Present(0, 0);
     } else if (g_curKind == TK_SCENE3D || g_curKind == TK_LOOPS || g_curKind == TK_ADAPTIVE) {
         hr = render3DScene(now, g_adaptInstances);
@@ -2845,11 +3074,13 @@ static void renderFrame() {
             g_context->Draw(3, 0);
             ID3D11ShaderResourceView* vnull = nullptr;
             g_context->PSSetShaderResources(0, 1, &vnull);
+            drawHudOverlay();
             hr = g_swap->Present(0, 0);
         } else {
             const float errClear[4] = {0.08f, 0.03f, 0.03f, 1.0f};
             g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
             g_context->ClearRenderTargetView(g_rtv, errClear);
+            drawHudOverlay();
             hr = g_swap->Present(0, 0);
         }
     } else {
@@ -2910,6 +3141,7 @@ static void renderFrame() {
         g_context->PSSetShaderResources(0, 1, &nullSrv);
         if (g_fractalFirst) logLine(L"[stage] 首帧: 离屏 Draw 与全屏拷贝已提交，调用 Present(0,0)…");
 
+        drawHudOverlay();
         hr = g_swap->Present(0, 0);
     }
 
@@ -2991,6 +3223,11 @@ static void renderFrame() {
         g_statAvgMs = avg;
         g_statMaxMs = g_windowMaxMs;
         g_statFrames = g_windowFrames;
+        g_hudFpsShown = fps;
+        g_hudFramesShown = (unsigned long long)g_frames;
+        g_hudTaskShown = g_taskIndex;
+        g_hudJointShown = g_jointStress;
+        g_hudDirty = true;
         if (g_fpsHistCount < kFpsHistMax) {
             g_fpsHist[g_fpsHistCount++] = (float)fps;
         } else {
@@ -4658,22 +4895,22 @@ static void paintMain(HDC target, int w, int h) {
                     swprintf_s(info, L"缩放切换 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 case TK_RAYMARCH:
-                    swprintf_s(info, L"光线步进 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    swprintf_s(info, L"光追极限 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 case TK_OCEAN:
-                    swprintf_s(info, L"海洋渲染 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    swprintf_s(info, L"海岸极限 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 case TK_MANDELBULB:
-                    swprintf_s(info, L"分形灯泡 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    swprintf_s(info, L"分形极限 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 case TK_NEBULA:
-                    swprintf_s(info, L"深空星云 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    swprintf_s(info, L"星云极限 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 case TK_SPACE:
-                    swprintf_s(info, L"太空行星 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    swprintf_s(info, L"行星极限 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 case TK_CITY:
-                    swprintf_s(info, L"霓虹城市 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
+                    swprintf_s(info, L"霓虹极限 · 渲染区 %ux%u · 输出 %ux%u", g_renderW, g_renderH, g_backW, g_backH);
                     break;
                 default:
                     swprintf_s(info, L"%d 次迭代 · 渲染区 %ux%u · 输出 %ux%u",
@@ -5653,7 +5890,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.15",
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.16",
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
@@ -5682,7 +5919,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.15 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.16 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
@@ -5691,6 +5928,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     logLine(L"[ui] v4.13 全屏渲染：启动无边框全屏；测试时 3D 画面独占整屏、按原生像素渲染（取消 960×540 上限），结束后恢复仪表盘");
     logLine(L"[ui] v4.14 CPU 占用采样：每秒 [cpu] 记录进程/主线程 CPU ms/s 与系统 CPU%，不改变测试任务与全屏渲染");
     logLine(L"[ui] v4.15 CPU+GPU 联合压力：任务序列卡标题右侧可切换「联合压力 开/关」（或按 J），开始测试时启动低于正常优先级的 CPU 压力线程与 GPU 并行；默认关");
+    logLine(L"[ui] v4.16 全屏帧数 HUD + 高负载重载场景：测试期全屏左上角实时显示 FPS/帧数/当前任务（每秒刷新，开销不计入帧耗时）；6 个移植场景升级为光追/海岸/分形/星云/行星/霓虹极限重载（更高步数/体积云/软阴影/反射 + 霓虹 1.25× 超采样），参考安兔兔 GPU 跑分重载思路");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {

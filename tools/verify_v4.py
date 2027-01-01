@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static acceptance checks for A825GpuSelfTest v4.12 (v4.12 driver/KGSL diagnostic logging layered on v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
+"""Static acceptance checks for A825GpuSelfTest v4.13 (v4.13 borderless fullscreen + full-resolution fullscreen test render layered on v4.12 driver/KGSL diagnostic logging and v4.11 soft-instrument shell: floating rounded header/stage/task/rail cards, rounded inset telemetry readout + chart cards, rounded status/log cards, rounded phase lanes + two-line step chips, rounded D3D viewport region, pill transport buttons; plus v4.10 three-lane task sequence, v4.9 instrument info panel, v4.7 extreme-data hardening, v4.6 live partial refresh, v4.5 paint fast path, v4.4 FeelCurve ports, v4.3 repaint isolation, 6 ported scenes, dense layout)."""
 import re
 import struct
 import sys
@@ -31,11 +31,11 @@ notices = text("THIRD_PARTY_NOTICES.md")
 license_aio = text("LICENSE-AIO.txt")
 
 # main.cpp: version / task table / guard / UI layout / shader wiring
-check("A825 GPU 渲染自测 v4.12" in main, "main.cpp missing v4.12 window title")
-check("开始 GPU 压力测试与驱动适配性体检 (v4.12)" in main, "main.cpp missing v4.12 start log")
+check("A825 GPU 渲染自测 v4.13" in main, "main.cpp missing v4.13 window title")
+check("开始 GPU 压力测试与驱动适配性体检 (v4.13)" in main, "main.cpp missing v4.13 start log")
 rc = text("app.rc")
-check('"FileVersion", "4.12.0.0"' in rc and '"ProductVersion", "4.12.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.12.0.0")
-check("FILEVERSION 4,12,0,0" in rc and "PRODUCTVERSION 4,12,0,0" in rc, "app.rc fixed FILEVERSION is not 4,12,0,0")
+check('"FileVersion", "4.13.0.0"' in rc and '"ProductVersion", "4.13.0.0"' in rc, "app.rc FileVersion/ProductVersion is not 4.13.0.0")
+check("FILEVERSION 4,13,0,0" in rc and "PRODUCTVERSION 4,13,0,0" in rc, "app.rc fixed FILEVERSION is not 4,13,0,0")
 
 # v4.12: driver constraint log + KGSL frequency sampling added to the self-test log.
 check("v4.12 诊断日志增强" in main, "v4.12 diagnostic logging log line missing")
@@ -50,17 +50,34 @@ check("sampleKgslClock(L\"启动\")" in main, "v4.12 startup KGSL sample missing
 check("logKgslSummary();" in main, "v4.12 KGSL summary missing")
 check("KGSL_PROP_PWR_CONSTRAINT" in main and "created with priority 8" in main, "v4.12 driver constraint classification missing")
 
+# v4.13: borderless fullscreen application window + fullscreen native-resolution test rendering.
+check("g_windowFullscreen" in main and "g_fullscreenTest" in main, "v4.13 fullscreen state flags missing")
+check("applyWindowFullscreen(g_main, true);" in main, "v4.13 startup fullscreen missing")
+check("WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS" in main, "v4.13 borderless popup style missing")
+check("enterFullscreenTestMode();" in main, "v4.13 fullscreen test entry missing in startTest")
+check("exitFullscreenTestMode(!deviceLost);" in main, "v4.13 fullscreen test exit missing in finishAllTests")
+check("v4.13: 测试期全屏渲染不做 960×540 降采样上限" in main, "v4.13 native resolution bypass missing")
+check("double scale = g_fullscreenTest" in main, "v4.13 fullscreen render-scale branch missing")
+check("SetWindowRgn(g_render, nullptr, TRUE);" in main, "v4.13 fullscreen child region clear missing")
+check("if (g_fullscreenTest) {" in main and "resizeSwap((UINT)std::max(1, w), (UINT)std::max(1, h));" in main, "v4.13 fullscreen WM_SIZE branch missing")
+check("v4.13 全屏渲染" in main, "v4.13 startup UI log line missing")
+check("测试全屏=1" in main, "v4.13 [config] fullscreen token missing")
+check("[fullscreen] 测试画面已铺满整屏" in main, "v4.13 fullscreen confirmation log missing")
+check("[display] 进入无边框全屏" in main, "v4.13 display mode log missing")
+check("if (vk == VK_F11)" in main, "v4.13 F11 fullscreen toggle missing")
+check("if (vk == VK_ESCAPE) {" in main and "stopTest();" in main, "v4.13 escape stop missing")
+
 # v4.3: repaint isolation during benchmark runs (fixes PocketNT ~1 FPS and loop stability misjudgement).
 for token, msg in [
     ("paintMainWindowNow", "main.cpp missing synchronous boundary paint helper"),
     ("syncStatsCardToTask", "main.cpp missing stats card alignment helper"),
-    ("L\"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制\"", "main.cpp missing repaint-isolation start log"),
+    ("L\"[ui] 测试期全屏渲染：挂起主窗口整窗重绘与局部遥测刷新，任务边界不再绘制仪表盘；3D 画面独占整屏并按原生像素渲染\"", "main.cpp missing repaint-isolation/fullscreen start log"),
     ("L\"[ui] 任务 %d/%d 边界界面刷新=%.0f ms（不计入任务计时与帧耗时）\"", "main.cpp missing boundary paint timing log"),
     ("L\"实时更新\"", "main.cpp missing running stats mark text"),
     ("L\"任务 %d / %d · 测量中\"", "main.cpp missing running task-strip meta text"),
     ("L\"测量中 · 每项结束后刷新界面\"", "main.cpp missing running log-card meta text"),
     ("if (msg.message == WM_PAINT && g_running)", "main loop missing running WM_PAINT discard filter"),
-    ("if (w > 0 && h > 0 && !g_running) {", "WM_PAINT handler missing running guard"),
+    ("if (w > 0 && h > 0 && !g_running && !g_fullscreenTest) {", "WM_PAINT handler missing running/fullscreen guard"),
     ("recordUiPaintTime((nowSec() - t0) * 1000.0);", "WM_PAINT handler missing paint timing"),
     ("if (g_main && !g_running) InvalidateRect(g_main, nullptr, FALSE);", "log/header missing running invalidation guard"),
     ("syncStatsCardToTask(g_taskIndex);", "finishAllTests missing final stats alignment"),
@@ -537,4 +554,4 @@ if errors:
     for e in errors:
         print(" -", e)
     sys.exit(1)
-print("VERIFY OK: A825GpuSelfTest v4.12 source checks passed")
+print("VERIFY OK: A825GpuSelfTest v4.13 source checks passed")

@@ -380,6 +380,9 @@ static const UINT kVramSize = 1024;
 
 static bool g_d3dOk = false;
 static bool g_running = false;
+// v4.13: 无边框全屏（整应用）与测试期全屏渲染（3D 画面独占整个客户区、原生分辨率无缩放上限）。
+static bool g_windowFullscreen = false;
+static bool g_fullscreenTest = false;
 
 // v4.4: 空闲微动效总开关——运行期、系统减少动画或整窗绘制过慢（>75 ms 触发，<35 ms 恢复）时为静态。
 static bool uiMotionAllowed() {
@@ -1194,8 +1197,11 @@ static HRESULT createOffscreenTarget() {
 static void updateRenderSize() {
     UINT bw = std::max<UINT>(1, g_backW);
     UINT bh = std::max<UINT>(1, g_backH);
-    double scale = std::min(1.0, std::min((double)kMaxRenderW / (double)bw,
-                                          (double)kMaxRenderH / (double)bh));
+    // v4.13: 测试期全屏渲染不做 960×540 降采样上限，离屏/3D 视口与输出 backbuffer 1:1。
+    double scale = g_fullscreenTest
+        ? 1.0
+        : std::min(1.0, std::min((double)kMaxRenderW / (double)bw,
+                                 (double)kMaxRenderH / (double)bh));
     double ts = (double)g_taskScale;
     if (ts < 0.25) ts = 0.25;
     if (ts > 1.0) ts = 1.0;
@@ -1452,6 +1458,52 @@ static void resizeSwap(UINT w, UINT h) {
     }
     g_havePrev = false;
     logf(L"[d3d] ResizeBuffers 完成: 输出=%ux%u 离屏渲染区=%ux%u", g_backW, g_backH, g_renderW, g_renderH);
+}
+
+static void layoutControls(int w, int h);
+
+// v4.13: 进入测试全屏模式——D3D 子窗口铺满整个客户区、取消圆角裁剪，swapchain 与离屏
+// 目标切到客户区原生像素；仪表盘整窗重绘/局部遥测刷新在测试期间全部跳过。
+static void enterFullscreenTestMode() {
+    if (!g_main || !g_render) return;
+    g_fullscreenTest = true;
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    UINT w = (UINT)std::max<LONG>(1, rc.right - rc.left);
+    UINT h = (UINT)std::max<LONG>(1, rc.bottom - rc.top);
+    g_renderRect = {0, 0, (LONG)w, (LONG)h};
+    g_stageFrameRect = {0, 0, (LONG)w, (LONG)h};
+    MoveWindow(g_render, 0, 0, (int)w, (int)h, TRUE);
+    SetWindowRgn(g_render, nullptr, TRUE);  // 取消舞台视口的圆角裁剪
+    if (g_d3dOk) {
+        UINT beforeW = g_backW, beforeH = g_backH;
+        resizeSwap(w, h);
+        if (beforeW == w && beforeH == h) {
+            // 尺寸未触发 ResizeBuffers 时也要按全屏规则重算并重建离屏目标。
+            updateRenderSize();
+            applyTaskRenderSize();
+        }
+    }
+    logf(L"[fullscreen] 测试画面已铺满整屏: 输出=%ux%u 离屏/3D 渲染区=%ux%u (原生像素，取消 960×540 上限)",
+         g_backW, g_backH, g_renderW, g_renderH);
+}
+
+static void exitFullscreenTestMode(bool allowD3d) {
+    if (!g_fullscreenTest) return;
+    g_fullscreenTest = false;
+    if (!g_main) return;
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    int w = (int)std::max<LONG>(1, rc.right - rc.left);
+    int h = (int)std::max<LONG>(1, rc.bottom - rc.top);
+    layoutControls(w, h);
+    if (allowD3d && g_d3dOk && g_render) {
+        int rw = std::max(1, (int)(g_renderRect.right - g_renderRect.left));
+        int rh = std::max(1, (int)(g_renderRect.bottom - g_renderRect.top));
+        resizeSwap((UINT)rw, (UINT)rh);
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+    if (g_render) InvalidateRect(g_render, nullptr, FALSE);
 }
 
 // ---------------- v3.2 driver compatibility probe ----------------
@@ -1994,11 +2046,12 @@ static void startTest() {
     g_running = true;
     settleUiAnimationsForRun();
     if (g_showFocus && g_focusButton == BTN_START) g_focusButton = BTN_STOP;
+    enterFullscreenTestMode();
     g_testWallStart = nowSec();
     g_testStart = g_testWallStart;
-    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.12) ===");
-    logLine(L"[ui] 测量期间挂起主窗口整窗重绘与周期刷新，每秒仅在性能卡数值区域局部刷新实时数据，任务边界再整窗同步绘制");
-    logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 同步=Present(0,0)",
+    logLine(L"=== 开始 GPU 压力测试与驱动适配性体检 (v4.13) ===");
+    logLine(L"[ui] 测试期全屏渲染：挂起主窗口整窗重绘与局部遥测刷新，任务边界不再绘制仪表盘；3D 画面独占整屏并按原生像素渲染");
+    logf(L"[config] 模式=自研 GUI 压力测试 + 第三方 3D 场景移植 (驱动体检/运行时探针 + 真3D环面 + FurMark式烤机 + 3DMark式循环 + OCCT式变载 + 显存校验 + 6 个 AIO 移植场景) 任务数=%d 预计=%d.0s 输出=%ux%u 测试全屏=1 同步=Present(0,0)",
          kTestTaskCount, totalTaskSeconds(), g_backW, g_backH);
     logLine(L"[task] 计划: 1 驱动体检(2s) → 2 呈现检查(2s) → 3 3D场景(12s) → 4 循环稳定(12s) → 5 自适变载(8s) → 6 显存校验(4s) → 7 缩放切换(3s) → 8 甜甜圈(10s) → 9 持续烤机(10s) → 10 光线步进(8s) → 11 海洋渲染(8s) → 12 分形灯泡(8s) → 13 深空星云(8s) → 14 太空行星(8s) → 15 霓虹城市(8s)");
     logf(L"[task] 全部任务结束后自动停止并输出判定与汇总；可随时点击「停止测试」中止（%.0fs 总时长保护）", kTotalGuardSeconds);
@@ -2120,13 +2173,15 @@ static void beginTask(int idx) {
         g_statMaxMs = 0.0;
         g_statFrames = 0;
     }
-    double uiT0 = nowSec();
-    paintMainWindowNow();
-    double uiMs = (nowSec() - uiT0) * 1000.0;
-    logf(L"[ui] 任务 %d/%d 边界界面刷新=%.0f ms（不计入任务计时与帧耗时）", idx + 1, kTestTaskCount, uiMs);
-    if (g_slowUiPaint && !g_slowPaintLogged) {
-        g_slowPaintLogged = true;
-        logf(L"[ui] 整窗绘制较慢（上次 %.0f ms，阈值 75 ms），空闲微动效自动切换为静态显示", g_lastUiPaintMs);
+    if (!g_fullscreenTest) {
+        double uiT0 = nowSec();
+        paintMainWindowNow();
+        double uiMs = (nowSec() - uiT0) * 1000.0;
+        logf(L"[ui] 任务 %d/%d 边界界面刷新=%.0f ms（不计入任务计时与帧耗时）", idx + 1, kTestTaskCount, uiMs);
+        if (g_slowUiPaint && !g_slowPaintLogged) {
+            g_slowPaintLogged = true;
+            logf(L"[ui] 整窗绘制较慢（上次 %.0f ms，阈值 75 ms），空闲微动效自动切换为静态显示", g_lastUiPaintMs);
+        }
     }
 
     double now = nowSec();
@@ -2214,6 +2269,7 @@ static void finishAllTests(bool aborted, bool deviceLost) {
     if (g_taskActive) completeTask(aborted);
     g_taskActive = false;
     g_running = false;
+    exitFullscreenTestMode(!deviceLost);
     if (g_showFocus && g_focusButton == BTN_STOP) g_focusButton = BTN_START;
     g_pressedButton = BTN_NONE;
     g_taskScale = 1.0f;
@@ -3796,7 +3852,7 @@ static void paintStatsCard(HDC dc) {
 // 4 行读数的数值+单位列，以及右侧帧率记录的全部图形区域（含峰值/坐标）；不触发整窗
 // 重绘。标签、行分隔线、状态行与日志仍由任务边界整窗同步刷新。
 static void paintLiveStats() {
-    if (!g_main || !g_running) return;
+    if (!g_main || !g_running || g_fullscreenTest) return;
     HDC dc = GetDC(g_main);
     if (!dc) return;
     wchar_t b1[32], b2[32], b3[32], b4[32];
@@ -4551,7 +4607,7 @@ static void recordUiPaintTime(double ms) {
 // 不经过 WM_PAINT 队列——运行期主循环会丢弃排队的 WM_PAINT，任务边界需要确定性刷新；
 // 调用方在计时开始前调用，因此这里的 GDI+ 绘制耗时不会计入帧间隔或任务时长。
 static void paintMainWindowNow() {
-    if (!g_main) return;
+    if (!g_main || g_fullscreenTest) return;
     RECT rc;
     GetClientRect(g_main, &rc);
     int w = rc.right - rc.left;
@@ -4709,6 +4765,16 @@ static void paintRenderIdle(HDC dc, const RECT& rc) {
 static void layoutControls(int w, int h) {
     bool dense = h < S(620);
     g_denseLayout = dense;
+    if (g_fullscreenTest) {
+        // v4.13: 测试全屏模式渲染子窗口铺满整个客户区，不保留舞台圆角与仪表盘区域。
+        g_stageFrameRect = {0, 0, w, h};
+        g_renderRect = {0, 0, w, h};
+        if (g_render) {
+            MoveWindow(g_render, 0, 0, std::max(1, w), std::max(1, h), TRUE);
+            SetWindowRgn(g_render, nullptr, TRUE);
+        }
+        return;
+    }
     // v4.11 soft-instrument shell: floating rounded header, stage card, task card and rail
     // card on the window background. Inner content keeps the same semantic order as v4.10.
     int outerX = dense ? S(10) : S(14);
@@ -4921,12 +4987,71 @@ static void cycleFocus(bool backwards) {
     if (!g_running) InvalidateRect(g_main, nullptr, FALSE);
 }
 
+// v4.13: 无边框全屏窗口（F11 / Alt+Enter 空闲时切换）；保存并恢复原窗口样式与位置。
+static void applyWindowFullscreen(HWND hwnd, bool on) {
+    if (!hwnd) return;
+    if (on == g_windowFullscreen) return;
+    static LONG_PTR savedStyle = 0;
+    static LONG_PTR savedExStyle = 0;
+    static RECT savedRect = {};
+    if (on) {
+        savedStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        savedExStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (!GetWindowRect(hwnd, &savedRect)) savedRect = {0, 0, S(1270), S(820)};
+        MONITORINFO mi = {sizeof(mi)};
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (!mon || !GetMonitorInfoW(mon, &mi)) {
+            logLine(L"[display] 无边框全屏失败：无法获取当前显示器信息");
+            return;
+        }
+        g_windowFullscreen = true;
+        LONG_PTR style = (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, WS_EX_APPWINDOW);
+        SetWindowPos(hwnd, HWND_TOP,
+                     mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        logf(L"[display] 进入无边框全屏: 监视器=%dx%d 客户区=%dx%d",
+             mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+             cr.right - cr.left, cr.bottom - cr.top);
+    } else {
+        g_windowFullscreen = false;
+        LONG_PTR style = (savedStyle ? savedStyle : (WS_OVERLAPPEDWINDOW)) | WS_VISIBLE;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, savedExStyle);
+        int rw = savedRect.right - savedRect.left;
+        int rh = savedRect.bottom - savedRect.top;
+        if (rw < 320) rw = S(1270);
+        if (rh < 240) rh = S(820);
+        SetWindowPos(hwnd, nullptr, savedRect.left, savedRect.top, rw, rh,
+                     SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        logLine(L"[display] 退出无边框全屏，恢复窗口模式");
+    }
+}
+
+static void toggleWindowFullscreen() {
+    applyWindowFullscreen(g_main, !g_windowFullscreen);
+    if (!g_running && g_main) InvalidateRect(g_main, nullptr, TRUE);
+}
+
 static void handleKey(WPARAM vk) {
+    if (vk == VK_F11) {
+        if (!g_running) toggleWindowFullscreen();
+        return;
+    }
     if (vk == VK_TAB) {
         cycleFocus((GetKeyState(VK_SHIFT) & 0x8000) != 0);
         return;
     }
     if (vk == VK_RETURN) {
+        if (GetKeyState(VK_MENU) & 0x8000) {
+            if (!g_running) toggleWindowFullscreen();
+            return;
+        }
         if (g_showFocus && g_focusButton != BTN_NONE && isButtonEnabled(g_focusButton)) {
             startClickRippleCenter(g_focusButton);
             activateButton(g_focusButton);
@@ -4934,6 +5059,10 @@ static void handleKey(WPARAM vk) {
         return;
     }
     if (vk == VK_ESCAPE) {
+        if (g_running) {
+            stopTest();
+            return;
+        }
         if (g_showFocus || g_focusButton != BTN_NONE) {
             g_focusButton = BTN_NONE;
             g_showFocus = false;
@@ -4970,10 +5099,14 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 int h = HIWORD(lParam);
                 layoutControls(w, h);
                 if (g_d3dOk && g_render) {
-                    RECT rc;
-                    GetClientRect(g_render, &rc);
-                    resizeSwap((UINT)std::max<LONG>(1, rc.right - rc.left),
-                               (UINT)std::max<LONG>(1, rc.bottom - rc.top));
+                    if (g_fullscreenTest) {
+                        resizeSwap((UINT)std::max(1, w), (UINT)std::max(1, h));
+                    } else {
+                        // v4.13: 视图区尺寸直接取 layoutControls 算出的 g_renderRect，
+                        // 不依赖子窗口 GetClientRect（PocketNT 等环境下可能返回异常尺寸）。
+                        resizeSwap((UINT)std::max<LONG>(1, g_renderRect.right - g_renderRect.left),
+                                   (UINT)std::max<LONG>(1, g_renderRect.bottom - g_renderRect.top));
+                    }
                 }
                 if (!g_running) InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -5003,7 +5136,7 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             GetClientRect(hwnd, &rc);
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
-            if (w > 0 && h > 0 && !g_running) {
+            if (w > 0 && h > 0 && !g_running && !g_fullscreenTest) {
                 double t0 = nowSec();
                 paintMain(dc, w, h);
                 recordUiPaintTime((nowSec() - t0) * 1000.0);
@@ -5147,10 +5280,13 @@ static LRESULT CALLBACK mainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             GetClientRect(hwnd, &crc);
             layoutControls(crc.right - crc.left, crc.bottom - crc.top);
             if (g_d3dOk && g_render) {
-                RECT rrc;
-                GetClientRect(g_render, &rrc);
-                resizeSwap((UINT)std::max<LONG>(1, rrc.right - rrc.left),
-                           (UINT)std::max<LONG>(1, rrc.bottom - rrc.top));
+                if (g_fullscreenTest) {
+                    resizeSwap((UINT)std::max<LONG>(1, crc.right - crc.left),
+                               (UINT)std::max<LONG>(1, crc.bottom - crc.top));
+                } else {
+                    resizeSwap((UINT)std::max<LONG>(1, g_renderRect.right - g_renderRect.left),
+                               (UINT)std::max<LONG>(1, g_renderRect.bottom - g_renderRect.top));
+                }
             }
             if (!g_running) {
                 InvalidateRect(hwnd, nullptr, TRUE);
@@ -5270,8 +5406,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     if (winW < S(900)) winW = std::min(S(900), workW);
     if (winH < S(580)) winH = std::min(S(580), workH);
 
-    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.12",
-                             WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+    g_main = CreateWindowExW(0, kMainClass, L"A825 GPU 渲染自测 v4.13",
+                             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                              work.left + (workW - winW) / 2,
                              work.top + (workH - winH) / 2,
                              winW, winH, nullptr, nullptr, hInstance, nullptr);
@@ -5291,17 +5427,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         FreeLibrary(dwm);
     }
 
+    // v4.13: 启动即进入无边框全屏（F11 / Alt+Enter 在空闲时切换回窗口模式）。
+    applyWindowFullscreen(g_main, true);
+
     g_render = CreateWindowExW(0, kRenderClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                0, 0, 10, 10, g_main, nullptr, g_inst, nullptr);
 
     if (g_logFile == INVALID_HANDLE_VALUE) openLogFile();
 
-    logLine(L"A825 GPU 渲染自测 v4.12 (Windows ARM64 / D3D11)");
+    logLine(L"A825 GPU 渲染自测 v4.13 (Windows ARM64 / D3D11)");
     logLine(L"[ui] v4.8 界面再设计：单面板仪器台 · 满幅遥测栏（主 FPS + 3 列副读数）· 扁平 5×3 任务矩阵 · 主次按钮层级 · 发丝线分区");
     logLine(L"[ui] v4.9 信息面板再设计：遥测读数表（标签/右对齐数值/单位列）· 带坐标帧率记录图 · 底部传输栏（开始/停止同位切换）· 测量区与日志连续排布");
     logLine(L"[ui] v4.10 任务序列再设计：三阶段程序带（基础/压力/场景）· 双行步骤单元（名称+状态+时长）· 阶段时长汇总");
     logLine(L"[ui] v4.11 软仪器台再设计：悬浮圆角卡片壳体 · 圆角阶段泳道与双行步骤芯片 · 圆角遥测/图表/状态/日志内嵌卡片 · 胶囊按钮与圆角视口");
     logLine(L"[ui] v4.12 诊断日志增强：自动归并驱动约束日志与 KGSL 频率采样（不改变 v4.11 界面布局）");
+    logLine(L"[ui] v4.13 全屏渲染：启动无边框全屏；测试时 3D 画面独占整屏、按原生像素渲染（取消 960×540 上限），结束后恢复仪表盘");
     if (g_scale >= 2.0f) {
         logLine(L"[ui] 高 DPI 绘制快速路径：GDI 圆角矩形 + 增量日志布局缓存 + 复用后备缓冲");
     } else {
@@ -5328,6 +5468,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
         }
     }
     logf(L"[sys] 日志文件=%s", g_logFile != INVALID_HANDLE_VALUE ? g_logPath.c_str() : L"(创建失败，仅界面显示)");
+    {
+        MONITORINFO mi = {sizeof(mi)};
+        HMONITOR mon = MonitorFromWindow(g_main, MONITOR_DEFAULTTONEAREST);
+        RECT cr;
+        GetClientRect(g_main, &cr);
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            logf(L"[display] 无边框全屏=%s 监视器=%dx%d 工作区=%dx%d@(%d,%d) 客户区=%dx%d DPI缩放=%.2f",
+                 g_windowFullscreen ? L"是" : L"否",
+                 mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                 mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top,
+                 mi.rcWork.left, mi.rcWork.top,
+                 cr.right - cr.left, cr.bottom - cr.top, g_scale);
+        }
+    }
 
     RECT rc;
     GetClientRect(g_main, &rc);
@@ -5336,6 +5490,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     UpdateWindow(g_main);
 
     if (initD3D(g_render)) {
+        if (g_render && g_renderRect.right > g_renderRect.left && g_renderRect.bottom > g_renderRect.top) {
+            resizeSwap((UINT)(g_renderRect.right - g_renderRect.left),
+                       (UINT)(g_renderRect.bottom - g_renderRect.top));
+        }
         logLine(L"[d3d] 初始化完成 ✓ 可点击「开始测试」");
         updateHeader(L"就绪 · 点击「开始测试」");
     } else {
